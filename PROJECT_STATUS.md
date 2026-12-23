@@ -6,7 +6,7 @@ Last updated: `2026-12-23`
 
 - **Phase**: Phase 1 — Embedded Systems Fundamentals
 - **Lesson**: Lesson 1 — PIR Motion Detection
-- **Status**: `Blocked on hardware photograph verification` (no final wiring instructions or Lesson 1 firmware issued yet)
+- **Status**: `Compilation Verified — Hardware Validation Pending` (user to wire, flash via `/dev/cu.usbmodem5D610967321`, verify boot banner, and run Experiments 1A–1D)
 
 ## Completed Milestones
 
@@ -18,46 +18,52 @@ Last updated: `2026-12-23`
   - Git `2.39.5`
   - No Arduino IDE app in `/Applications/Arduino*`; `pio` not installed.
 - Engineering guardrails ([AGENTS.md](AGENTS.md)), project overview ([README.md](README.md)), changelog ([CHANGELOG.md](CHANGELOG.md)), environment template ([.env.example](.env.example)), and hardware inventory ([docs/hardware/hardware_inventory.md](docs/hardware/hardware_inventory.md)) created.
+- Hardware photos inspected (`2026-12-23`): `YD-ESP32-S3` (`ESP32-S3-N16R8`) `IN-OUT` jumper bridged & visually inspected, macOS `COM` port detected at `/dev/cu.usbmodem5D610967321`, and `HC-SR501` PIR verified (`BISS0001` + 3.3V LDO, dome-lifted `VCC`/`OUT`/`GND`, jumper on `L`).
+- Lesson 1 deliverables created: [01_pir.ino](firmware/experiments/01_pir/01_pir.ino) (`0.1.0`, **Compilation Verified**: 284,795 bytes flash / 21%, 22,460 bytes RAM / 6%), [01_pir_wiring.md](docs/wiring/01_pir_wiring.md), and [01_pir_motion.md](docs/lessons/01_pir_motion.md).
 
 ## Current Hardware Verification Status
 
 | Hardware | Qty | Verification Status |
 | --- | --- | --- |
-| ESP32-S3 N16R8 development board | 2 | Unverified — awaiting photo |
-| Freenove ESP32-S3 WROOM CAM | 1 | Unverified — awaiting photo |
-| Feather V2 | 1 | Unverified — awaiting photo |
-| HC-SR04 ultrasonic sensor | 1 | Unverified — awaiting photo (check extra communication markings) |
-| PIR infrared sensor | 1 | Unverified — awaiting photo (verify HC-SR501 vs alternative) |
-| GY-302 BH1750 | 1 | Unverified — awaiting photo |
-| Microphone sensor module | 1 | Unverified — awaiting photo (verify KY-037 vs KY-038) |
+| ESP32-S3 N16R8 development board | 2 | **Verified** (`YD-ESP32-S3`, `IN-OUT` bridged & inspected, `COM` port `/dev/cu.usbmodem5D610967321`) |
+| Freenove ESP32-S3 WROOM CAM | 1 | **Verified** (`ESPRESSIF ESP32-S3-WROOM-1`, `DC-03 08-V1`, reserved for Phase 4) |
+| Feather V2 | 1 | **Verified** (`Adafruit Feather ESP32 V2`, `ESP32-PICO-MINI-02`, headers unsoldered) |
+| HC-SR04 ultrasonic sensor | 1 | **Partially verified** (`2021` multi-mode, `0 0 = GPIO` mode; IC/Echo voltage check pending Lesson 2) |
+| PIR infrared sensor | 1 | **Verified** (`HC-SR501`, `BISS0001` + 3.3V LDO, `VCC`/`OUT`/`GND` confirmed, jumper on `L`) |
+| GY-302 BH1750 | 1 | **Back verified** (`V322`, unsoldered header; front ICs pending Lesson 4) |
+| Microphone sensor module | 1 | **Partially verified** (red 4-pin `DO`/`+`/`G`/`AO`, likely `KY-037`; verify `U1` before Lesson 3) |
 | LDR-MH light sensor | Available | Unverified — awaiting photo |
 | Arduino Uno | 1 | Unverified — awaiting photo |
 
 ## Validated Wiring
 
-- None yet. Provisional GPIO assignments live in [docs/hardware/hardware_inventory.md](docs/hardware/hardware_inventory.md) and must not be wired until verified.
+- **Lesson 1 (`YD-ESP32-S3` N16R8 ↔ `HC-SR501` PIR)** — electrically verified, awaiting physical assembly & test:
+  - `5Vin` → `VCC` (red glass diode side)
+  - `GPIO 4` → `OUT` (middle pin, 3.3V logic)
+  - `GND` → `GND` (top electrolytic capacitor side)
+  - Full guide: [docs/wiring/01_pir_wiring.md](docs/wiring/01_pir_wiring.md)
 
 ## Firmware Versions
 
-- None yet (`firmware/experiments/01_pir/` queued after hardware photo verification).
+| Sketch | Version | FQBN | Status |
+| --- | --- | --- | --- |
+| `firmware/experiments/01_pir/01_pir.ino` | `0.1.0` | `esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=default` | **Compilation Verified** (284,795 B flash / 22,460 B RAM); **Hardware Validation Pending** |
 
 ## Experiments Completed
 
-- None yet.
+- None yet (Lesson 1 Experiments 1A–1D queued in [docs/lessons/01_pir_motion.md](docs/lessons/01_pir_motion.md)).
 
 ## Known Limitations & Open Questions
 
-- Hardware photograph was not attached in the initial prompt.
-- Exact ESP32-S3 N16R8 board variant, header silkscreen, and USB-C port labels (`UART` vs `USB`/`OTG`) require visual inspection.
-- Exact PIR sensor model, `VCC`/`OUT`/`GND` pin order, onboard IC (`BISS0001` / 3.3V regulator), potentiometers, and trigger jumper (`H`/`L`) require visual inspection.
-- Ultrasonic sensor extra communication markings require verification before Lesson 2.
-- Microphone module (KY-037 vs KY-038) requires verification before Lesson 3.
-- Feather V2 exact variant requires verification before future use.
-- Confirm available prototyping accessories (breadboard, jumper wires, data-capable USB-C cable, multimeter).
+- Digital multimeter ordered online (arriving in a few days) — needed before Lesson 2 (`HC-SR04` `Echo` voltage verification).
+- `YD-ESP32-S3` `IN-OUT` jumper is bridged: **never connect external 5V to `5Vin` while USB is connected**.
+- Ultrasonic IC markings (`U1`–`U3`), microphone `U1` IC, and `GY-302` front ICs remain to be verified before Lessons 2–4; `GY-302` and `Feather V2` headers are unsoldered.
+- Lesson 1 pot directions (`Tx`/`Sx`) should be confirmed empirically via `active_for_ms` in Experiment 1D.
+- `LDR-MH` and `Arduino Uno` photos not yet captured.
 
 ## Immediate Next Steps
 
-1. Inspect user's hardware photographs (ESP32-S3 N16R8 and PIR sensor).
-2. Complete electrical safety checks (supply voltage, logic voltage, pin order, reserved/strapping pins, GPIO 4 confirmation, USB-C port identification).
-3. Create `firmware/experiments/01_pir/` with verified wiring diagram, boot provenance banner (`FW_NAME`, `FW_VERSION`, `BUILD_GIT_SHA`, `BUILD_DATE`, `BUILD_TIME`, `FQBN`, GPIO mapping), and first-principles Lesson 1 walkthrough.
-4. Compile (`arduino-cli compile`), upload, verify boot banner in Serial Monitor, and run the first physical PIR motion experiment.
+1. User wires `YD-ESP32-S3` ↔ `HC-SR501` (with USB unplugged) per [docs/wiring/01_pir_wiring.md](docs/wiring/01_pir_wiring.md).
+2. Compile with repo commit SHA, upload to `/dev/cu.usbmodem5D610967321`, and verify the boot provenance banner in Serial Monitor (`115200` baud).
+3. Run Experiments 1A–1D and log genuine hardware Serial outputs in [docs/lessons/01_pir_motion.md](docs/lessons/01_pir_motion.md).
+4. Complete the `0.1.1` independent exercise (`totalActiveMs` / `longestActiveMs`), then advance to Lesson 2 (`HC-SR04`).
