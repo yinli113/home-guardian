@@ -1,6 +1,6 @@
 # PROJECT_STATUS.md
 
-Last updated: `2026-12-22`
+Last updated: `2026-12-23`
 
 ## Active Phase & Milestone
 
@@ -10,7 +10,7 @@ Last updated: `2026-12-22`
 
 ## Completed Milestones
 
-- Independent Git repository initialised locally at `/Users/yinli/.gemini/antigravity/scratch/tillyes-home-guardian` on branch `main` (no remote configured; no push performed).
+- Independent Git repository initialised locally at `/Users/yinli/Desktop/tillyes-home-guardian` on branch `main` (no remote configured; no push performed).
 - macOS embedded toolchain audited:
   - `arduino-cli` `1.5.1` (`/opt/homebrew/bin/arduino-cli`)
   - `esp32:esp32` core `3.3.12` (includes `esp32:esp32:esp32s3` with `FlashSize=16M`, `PSRAM=opi`, `USBMode=hwcdc`, `CDCOnBoot=default|cdc`)
