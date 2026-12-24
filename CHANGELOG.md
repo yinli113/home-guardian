@@ -6,8 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- `dashboard/serial_monitor.py`: zero-dependency localhost web monitor board (Python stdlib `http.server`, `termios`/`fcntl` with `DTR=off, RTS=off`, SSE live stream, boot provenance panel, edge timeline SVG, raw serial log, `.jsonl` export, adaptive light/dark UI).
+- `tests/test_serial_monitor.py`: `unittest` coverage for provenance banner parsing, `[WARMUP]`/`[READY]` transitions, rising/falling edges, and unrecognised ROM lines.
+
+### Verified (Hardware)
+- Flashed `01_pir` `v0.1.0` (`GIT_SHA: b8b9aa3`, `BUILT: Dec 24 2026 11:17:06`) to `ESP32-S3 (QFN56 rev v0.2, 8 MB PSRAM, MAC ec:d6:1b:24:27:24)` over `/dev/cu.usbmodem5D610967321`.
+- Confirmed `YD-ESP32-S3` `COM` port requires `dtr=off, rts=off` for clean UART monitoring on macOS.
+- Confirmed clean Experiment 1A warm-up (`INIT_STATE: LOW`, `t=506 ms` → `t=30506 ms`, 0 false edges).
+
+### Known Issues
+- Physical hand wave did not produce a `RISING_EDGE` on `GPIO 4` yet — awaiting wired photo check, dome/`Sx` pot check, and `3V3 → GPIO 4` sanity test.
+
 ### Planned
-- Hardware validation of Lesson 1 (`01_pir` v`0.1.0`): wire, flash, verify boot banner, and log Experiments 1A–1D results.
+- Complete Lesson 1 physical motion validation and Experiments 1B–1D.
 - Multimeter verification of `HC-SR04` `Echo` voltage before Lesson 2.
 
 ## [0.2.0] - 2026-12-23
