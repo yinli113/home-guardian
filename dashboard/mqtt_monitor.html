@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>TillYes Home Guardian — Live Wi-Fi MQTT Activity Dashboard</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+
+      --bg-light: #f8fafc;
+      --bg-dark: #0b1120;
+      --card-light: #ffffff;
+      --card-dark: #111827;
+      --border-light: #cbd5e1;
+      --border-dark: #334155;
+      --subtle-light: #e2e8f0;
+      --subtle-dark: #1f2937;
+      --fg-light: #0f172a;
+      --fg-dark: #f1f5f9;
+      --muted-light: #475569;
+      --muted-dark: #94a3b8;
+      --accent-light: #2563eb;
+      --accent-dark: #60a5fa;
+
+      --bg: var(--bg-light);
+      --card: var(--card-light);
+      --border: var(--border-light);
+      --subtle: var(--subtle-light);
+      --fg: var(--fg-light);
+      --muted: var(--muted-light);
+      --accent: var(--accent-light);
+
+      @media (prefers-color-scheme: dark) {
+        --bg: var(--bg-dark);
+        --card: var(--card-dark);
+        --border: var(--border-dark);
+        --subtle: var(--subtle-dark);
+        --fg: var(--fg-dark);
+        --muted: var(--muted-dark);
+        --accent: var(--accent-dark);
+      }
+
+      @supports (color: light-dark(white, black)) {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --card: light-dark(var(--card-light), var(--card-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --subtle: light-dark(var(--subtle-light), var(--subtle-dark));
+        --fg: light-dark(var(--fg-light), var(--fg-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --accent: light-dark(var(--accent-light), var(--accent-dark));
+      }
+
+      accent-color: var(--accent);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.4;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    h1 { margin: 0; font-size: 1rem; font-weight: 700; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .muted { color: var(--muted); font-size: 0.78rem; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      font-size: 0.72rem;
+      font-weight: 700;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 999px; display: inline-block; background: #94a3b8; }
+    .dot-green { background: #10b981; }
+    .dot-red { background: #ef4444; }
+    .dot-amber { background: #f59e0b; }
+    .dot-sky { background: #0ea5e9; }
+    .dot-violet { background: #8b5cf6; }
+    .dot-pink { background: #ec4899; }
+
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--fg);
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { border-color: var(--accent); }
+
+    .activity-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      border-left: 4px solid #10b981;
+    }
+    .activity-banner.active { border-left-color: #f59e0b; }
+    .activity-banner.offline { border-left-color: #ef4444; }
+    .activity-state { font-size: 1.05rem; font-weight: 800; letter-spacing: 0.02em; }
+    .triggers { display: flex; flex-wrap: wrap; gap: 6px; }
+    .trig {
+      font-size: 0.72rem;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .trig.fired {
+      border-color: #f59e0b;
+      background: color-mix(in srgb, #f59e0b 18%, transparent);
+      color: var(--fg);
+      font-weight: 700;
+    }
+
+    .grid-5 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      gap: 10px;
+    }
+    .kpi-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.78rem; font-weight: 600; }
+    .kpi-val { font-size: 1.55rem; font-weight: 800; margin: 6px 0 4px; font-variant-numeric: tabular-nums; }
+    .bar-bg { height: 6px; width: 100%; border-radius: 999px; background: var(--subtle); overflow: hidden; margin-bottom: 6px; }
+    .bar-fill { height: 100%; width: 0%; transition: width 150ms ease; }
+
+    .chart-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 0.78rem; }
+    .legend { display: flex; flex-wrap: wrap; gap: 12px; }
+    .inspector {
+      background: var(--bg);
+      border: 1px solid var(--subtle);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 0.76rem;
+      margin-bottom: 8px;
+    }
+    canvas { width: 100%; height: 260px; display: block; border-radius: 6px; cursor: crosshair; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 10px; }
+    .scroll-box { max-height: 220px; overflow-y: auto; font-size: 0.75rem; }
+    .event-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 0;
+      border-bottom: 1px solid var(--subtle);
+    }
+    pre {
+      margin: 0;
+      padding: 8px;
+      border-radius: 6px;
+      background: var(--bg);
+      border: 1px solid var(--subtle);
+      white-space: pre-wrap;
+      word-break: break-all;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- Header -->
+    <header class="card header">
+      <div>
+        <div class="title-row">
+          <h1>TillYes Home Guardian — Live Wi-Fi MQTT Activity Monitor</h1>
+          <span id="lwtBadge" class="pill mono"><span class="dot"></span>LWT: WAITING</span>
+          <span id="stateBadge" class="pill mono">STATE: --</span>
+          <span id="sseBadge" class="pill mono"><span class="dot"></span>BRIDGE: CONNECTING</span>
+        </div>
+        <div id="metaLine" class="muted mono" style="margin-top:4px;">
+          Broker: 192.168.0.24:1883 · Topic: home/livingroom/sensor01/# · Awaiting live wireless packets...
+        </div>
+      </div>
+      <div style="display:flex; gap:6px;">
+        <button id="btnExport" class="btn">Export JSONL</button>
+        <button id="btnClear" class="btn">Clear</button>
+      </div>
+    </header>
+
+    <!-- Transparent Live Human Activity Banner -->
+    <section id="activityBanner" class="card activity-banner">
+      <div>
+        <div id="activityText" class="activity-state">WAITING FOR LIVE SENSOR STREAM...</div>
+        <div id="activitySub" class="muted mono">
+          Phase 2 transparent signal indicator (shows exact sensors reacting — no fabricated ML score)
+        </div>
+      </div>
+      <div class="triggers mono">
+        <span id="trigPir" class="trig">PIR</span>
+        <span id="trigDist" class="trig">Distance Δ (&gt;12 cm)</span>
+        <span id="trigLight" class="trig">Light Δ (&gt;15 lux)</span>
+        <span id="trigSound" class="trig">Sound (p2p ≥ 40)</span>
+        <span id="trigRssi" class="trig">Wi-Fi RSSI Δ (≥4 dB)</span>
+      </div>
+    </section>
+
+    <!-- 5 Live Modality KPI Cards -->
+    <section class="grid-5">
+      <div class="card">
+        <div class="kpi-head"><span>PIR Motion</span><span class="muted mono">GPIO 4 · ISR</span></div>
+        <div id="kpiPir" class="kpi-val mono">--</div>
+        <div class="bar-bg"><div id="barPir" class="bar-fill" style="background:#f59e0b;"></div></div>
+        <div id="subPir" class="muted mono">0 triggers</div>
+      </div>
+
+      <div class="card">
+        <div class="kpi-head"><span>Ultrasonic Distance</span><span class="muted mono">GPIO 5/6</span></div>
+        <div id="kpiDist" class="kpi-val mono">--</div>
+        <div class="bar-bg"><div id="barDist" class="bar-fill" style="background:#0ea5e9;"></div></div>
+        <div id="subDist" class="muted mono">baseline: --</div>
+      </div>
+
+      <div class="card">
+        <div class="kpi-head"><span>Ambient Light</span><span class="muted mono">BH1750 0x23</span></div>
+        <div id="kpiLux" class="kpi-val mono">--</div>
+        <div class="bar-bg"><div id="barLux" class="bar-fill" style="background:#10b981;"></div></div>
+        <div id="subLux" class="muted mono">baseline: --</div>
+      </div>
+
+      <div class="card">
+        <div class="kpi-head"><span>Acoustic (50 ms p2p)</span><span id="kpiSoundDo" class="muted mono">DO: --</span></div>
+        <div id="kpiSound" class="kpi-val mono">--</div>
+        <div class="bar-bg"><div id="barSound" class="bar-fill" style="background:#ec4899;"></div></div>
+        <div id="subSound" class="muted mono">GPIO 10 ADC1 · No audio saved</div>
+      </div>
+
+      <div class="card">
+        <div class="kpi-head"><span>Wi-Fi RSSI (RF Signal)</span><span class="muted mono">2.4 GHz</span></div>
+        <div id="kpiRssi" class="kpi-val mono">--</div>
+        <div class="bar-bg"><div id="barRssi" class="bar-fill" style="background:#8b5cf6;"></div></div>
+        <div id="subRssi" class="muted mono">baseline: -- · Δ -- dB</div>
+      </div>
+    </section>
+
+    <!-- Synchronized Multimodal + Wi-Fi RSSI Chart -->
+    <section class="card">
+      <div class="chart-head">
+        <strong>Synchronized Live Wireless Timeline (Last 60 Telemetry Samples)</strong>
+        <div class="legend mono muted">
+          <span><span class="dot dot-sky"></span> Distance (cm)</span>
+          <span><span class="dot dot-green"></span> Light (lux)</span>
+          <span><span class="dot dot-pink"></span> Sound (p2p)</span>
+          <span><span class="dot dot-violet"></span> Wi-Fi RSSI (dBm)</span>
+          <span><span class="dot dot-amber"></span> PIR Active</span>
+        </div>
+      </div>
+      <div id="chartInspector" class="inspector mono muted">
+        Hover over the chart to inspect exact wall-clock timestamp (HH:MM:SS), 4 sensors, and Wi-Fi RSSI
+      </div>
+      <canvas id="timelineCanvas"></canvas>
+    </section>
+
+    <!-- Events & Raw MQTT Tail -->
+    <section class="grid-2">
+      <div class="card">
+        <div class="chart-head">
+          <strong>Live MQTT Event Feed</strong>
+          <span id="eventCount" class="muted mono">0 events</span>
+        </div>
+        <div id="eventList" class="scroll-box mono muted">No events yet...</div>
+      </div>
+      <div class="card">
+        <div class="chart-head">
+          <strong>Raw MQTT Stream Tail</strong>
+          <span id="pktStats" class="muted mono">pkts: 0 · seq: --</span>
+        </div>
+        <pre id="rawTail" class="scroll-box mono">Connecting to /stream...</pre>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const MAX_POINTS = 60;
+    const state = {
+      points: [],
+      events: [],
+      rawLines: [],
+      records: [],
+      pirTriggers: 0,
+      lastPir: false,
+      distBase: null,
+      luxBase: null,
+      rssiBase: null,
+      lwtStatus: 'WAITING',
+      hoverIdx: -1,
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const darkMq = window.matchMedia('(prefers-color-scheme: dark)');
+
+    function fmtClock(iso) {
+      if (!iso) return '--:--:--';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '--:--:--';
+      return d.toLocaleTimeString([], { hour12: false });
+    }
+
+    function updateLwtBadge(statusObj) {
+      const st = (statusObj && statusObj.status ? String(statusObj.status) : 'UNKNOWN').toUpperCase();
+      state.lwtStatus = st;
+      const badge = $('lwtBadge');
+      const dotCls = st === 'ONLINE' ? 'dot-green' : (st === 'OFFLINE' ? 'dot-red' : '');
+      badge.innerHTML = `<span class="dot ${dotCls}"></span>LWT: ${st}`;
+      if (statusObj && statusObj.ip) {
+        $('metaLine').textContent =
+          `Device: ${statusObj.device_id || 'sensor01'} (${statusObj.location || 'livingroom'}) · ` +
+          `IP: ${statusObj.ip} · FW: ${statusObj.fw_name || '--'} v${statusObj.fw_version || '--'} · ` +
+          `Broker: 192.168.0.24:1883`;
+      }
+      if (st === 'OFFLINE') {
+        const b = $('activityBanner');
+        b.className = 'card activity-banner offline';
+        $('activityText').textContent = 'SENSOR NODE OFFLINE (LWT TRIGGERED)';
+        $('activitySub').textContent = 'Mosquitto published retained Last Will & Testament offline status.';
+      }
+    }
+
+    function handlePacket(env) {
+      state.records.push(env);
+      const topic = env.topic || '';
+      const p = env.payload || {};
+      const timeLabel = fmtClock(p.utc_iso8601 || env.received_at);
+
+      state.rawLines.unshift(`[${timeLabel}] ${topic} ${JSON.stringify(p)}`);
+      if (state.rawLines.length > 50) state.rawLines.pop();
+      $('rawTail').textContent = state.rawLines.join('\n');
+      $('pktStats').textContent = `pkts: ${state.records.length} · seq: ${p.sequence_id ?? '--'}`;
+
+      if (topic.endsWith('/status')) {
+        updateLwtBadge(p);
+        return;
+      }
+
+      // If telemetry/events arrive, ensure status reflects ONLINE
+      if (state.lwtStatus !== 'ONLINE') {
+        updateLwtBadge({ status: 'online' });
+      }
+
+      if (p.state) {
+        $('stateBadge').textContent = `STATE: ${p.state}`;
+      }
+
+      if (topic.endsWith('/event') && p.event) {
+        state.events.unshift({ time: timeLabel, event: p.event, dist: p.distance_cm, lux: p.light_lux, p2p: p.sound_level_raw, rssi: p.rssi_dbm });
+        if (state.events.length > 60) state.events.pop();
+        $('eventCount').textContent = `${state.events.length} events`;
+        $('eventList').innerHTML = state.events.map((e) =>
+          `<div class="event-row"><span><strong>${e.event}</strong> · d=${e.dist ?? 'null'}cm · ${e.lux ?? 'null'}lx · p2p=${e.p2p} · ${e.rssi}dBm</span><span class="muted">${e.time}</span></div>`
+        ).join('');
+      }
+
+      if (p.pir && !state.lastPir) state.pirTriggers++;
+      state.lastPir = Boolean(p.pir);
+
+      // Update slow exponential baselines on telemetry samples
+      const isTel = topic.endsWith('/telemetry');
+      const dist = typeof p.distance_cm === 'number' ? p.distance_cm : null;
+      const lux = typeof p.light_lux === 'number' ? p.light_lux : null;
+      const rssi = typeof p.rssi_dbm === 'number' && p.rssi_dbm !== 0 ? p.rssi_dbm : null;
+      const sound = typeof p.sound_level_raw === 'number' ? p.sound_level_raw : 0;
+
+      if (isTel) {
+        if (dist !== null) state.distBase = state.distBase === null ? dist : (0.92 * state.distBase + 0.08 * dist);
+        if (lux !== null) state.luxBase = state.luxBase === null ? lux : (0.92 * state.luxBase + 0.08 * lux);
+        if (rssi !== null) state.rssiBase = state.rssiBase === null ? rssi : (0.92 * state.rssiBase + 0.08 * rssi);
+
+        state.points.push({ time: timeLabel, pir: Boolean(p.pir), dist, lux, sound, rssi });
+        if (state.points.length > MAX_POINTS) state.points.shift();
+      }
+
+      const distDelta = dist !== null && state.distBase !== null ? Math.abs(dist - state.distBase) : 0;
+      const luxDelta = lux !== null && state.luxBase !== null ? Math.abs(lux - state.luxBase) : 0;
+      const rssiDelta = rssi !== null && state.rssiBase !== null ? Math.abs(rssi - state.rssiBase) : 0;
+
+      // Update KPI cards
+      $('kpiPir').textContent = p.pir ? 'MOTION' : 'CLEAR';
+      $('barPir').style.width = p.pir ? '100%' : '0%';
+      $('subPir').textContent = `${state.pirTriggers} rising edges`;
+
+      $('kpiDist').textContent = dist !== null ? `${dist.toFixed(1)} cm` : 'null';
+      $('barDist').style.width = dist !== null ? `${Math.min(100, (dist / 400) * 100)}%` : '0%';
+      $('subDist').textContent = state.distBase !== null ? `baseline: ${state.distBase.toFixed(1)} cm · Δ ${distDelta.toFixed(1)}` : 'baseline: --';
+
+      $('kpiLux').textContent = lux !== null ? `${lux.toFixed(1)} lx` : 'null';
+      $('barLux').style.width = lux !== null ? `${Math.min(100, (lux / 500) * 100)}%` : '0%';
+      $('subLux').textContent = state.luxBase !== null ? `baseline: ${state.luxBase.toFixed(1)} lx · Δ ${luxDelta.toFixed(1)}` : 'baseline: --';
+
+      $('kpiSound').textContent = `${sound}`;
+      $('kpiSoundDo').textContent = `DO: ${p.sound_do ? 'HIGH' : 'LOW'}`;
+      $('barSound').style.width = `${Math.min(100, (sound / 600) * 100)}%`;
+      $('subSound').textContent = (p.sound_do && sound < 20)
+        ? 'Tip: trim blue pot until DO=LOW in quiet air'
+        : 'GPIO 10 ADC1 · No audio saved';
+
+      $('kpiRssi').textContent = rssi !== null ? `${rssi} dBm` : '--';
+      const rssiPct = rssi !== null ? Math.max(0, Math.min(100, ((rssi + 90) / 60) * 100)) : 0;
+      $('barRssi').style.width = `${rssiPct}%`;
+      $('subRssi').textContent = state.rssiBase !== null
+        ? `baseline: ${state.rssiBase.toFixed(1)} dBm · Δ ${rssiDelta.toFixed(1)} dB`
+        : 'baseline: --';
+
+      // Transparent rule-based activity flags
+      const fPir = Boolean(p.pir);
+      const fDist = distDelta > 12;
+      const fLight = luxDelta > 15;
+      const fSound = sound >= 40;
+      const fRssi = rssiDelta >= 4;
+
+      $('trigPir').classList.toggle('fired', fPir);
+      $('trigDist').classList.toggle('fired', fDist);
+      $('trigLight').classList.toggle('fired', fLight);
+      $('trigSound').classList.toggle('fired', fSound);
+      $('trigRssi').classList.toggle('fired', fRssi);
+
+      const firedNames = [];
+      if (fPir) firedNames.push('PIR motion');
+      if (fDist) firedNames.push(`distance shift (${distDelta.toFixed(0)} cm)`);
+      if (fLight) firedNames.push(`light shift (${luxDelta.toFixed(0)} lx)`);
+      if (fSound) firedNames.push(`sound spike (${sound})`);
+      if (fRssi) firedNames.push(`Wi-Fi RSSI shift (${rssiDelta.toFixed(1)} dB)`);
+
+      const banner = $('activityBanner');
+      if (firedNames.length > 0) {
+        banner.className = 'card activity-banner active';
+        $('activityText').textContent = `ACTIVITY DETECTED (${firedNames.length} ${firedNames.length === 1 ? 'modality' : 'modalities'})`;
+        $('activitySub').textContent = `Active signals: ${firedNames.join(' · ')} · Last UTC: ${p.utc_iso8601 || 'syncing...'}`;
+      } else {
+        banner.className = 'card activity-banner';
+        $('activityText').textContent = 'ROOM QUIET — MONITORING OVER WI-FI MQTT';
+        $('activitySub').textContent = `All 4 sensors + Wi-Fi RSSI near baseline · Last UTC: ${p.utc_iso8601 || 'syncing...'}`;
+      }
+
+      if (isTel) drawChart();
+    }
+
+    function drawChart() {
+      const canvas = $('timelineCanvas');
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = Math.max(300, Math.floor(rect.width * dpr));
+      canvas.height = Math.floor(260 * dpr);
+
+      const ctx = canvas.getContext('2d');
+      ctx.scale(dpr, dpr);
+      const w = rect.width;
+      const h = 260;
+      const pad = { l: 10, r: 10, t: 12, b: 26 };
+      const cw = w - pad.l - pad.r;
+      const ch = h - pad.t - pad.b;
+
+      const isDark = darkMq.matches;
+      ctx.fillStyle = isDark ? '#0b1120' : '#f8fafc';
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.strokeStyle = isDark ? '#1e293b' : '#e2e8f0';
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= 4; i++) {
+        const y = pad.t + (ch / 4) * i;
+        ctx.beginPath();
+        ctx.moveTo(pad.l, y);
+        ctx.lineTo(w - pad.r, y);
+        ctx.stroke();
+      }
+
+      const pts = state.points;
+      if (pts.length === 0) return;
+
+      const xFor = (i) => pad.l + (pts.length === 1 ? cw / 2 : (i / (pts.length - 1)) * cw);
+
+      // PIR active translucent band
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.22)';
+      const step = pts.length > 1 ? cw / (pts.length - 1) : cw;
+      pts.forEach((pt, i) => {
+        if (pt.pir) {
+          ctx.fillRect(xFor(i) - step / 2, pad.t, step, ch);
+        }
+      });
+
+      function plotSeries(getter, minV, maxV, color) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        let started = false;
+        pts.forEach((pt, i) => {
+          const v = getter(pt);
+          if (v === null || v === undefined) {
+            started = false;
+            return;
+          }
+          const norm = Math.max(0, Math.min(1, (v - minV) / (maxV - minV)));
+          const x = xFor(i);
+          const y = pad.t + ch * (1 - norm);
+          if (!started) {
+            ctx.moveTo(x, y);
+            started = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+        });
+        ctx.stroke();
+      }
+
+      plotSeries((p) => p.dist, 0, 400, '#0ea5e9');
+      plotSeries((p) => p.lux, 0, 500, '#10b981');
+      plotSeries((p) => p.sound, 0, 600, '#ec4899');
+      plotSeries((p) => p.rssi, -90, -20, '#8b5cf6');
+
+      // Time axis labels
+      ctx.fillStyle = isDark ? '#94a3b8' : '#475569';
+      ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'center';
+      const labelIdxs = [0, Math.floor(pts.length / 2), pts.length - 1];
+      [...new Set(labelIdxs)].forEach((idx) => {
+        ctx.fillText(pts[idx].time, Math.min(w - 34, Math.max(34, xFor(idx))), h - 8);
+      });
+
+      // Hover crosshair
+      if (state.hoverIdx >= 0 && state.hoverIdx < pts.length) {
+        const x = xFor(state.hoverIdx);
+        ctx.strokeStyle = isDark ? '#cbd5e1' : '#334155';
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(x, pad.t);
+        ctx.lineTo(x, pad.t + ch);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const pt = pts[state.hoverIdx];
+        $('chartInspector').textContent =
+          `[${pt.time}] PIR=${pt.pir ? 'MOTION' : 'CLEAR'} · Dist=${pt.dist !== null ? pt.dist.toFixed(1) + ' cm' : 'null'} · ` +
+          `Light=${pt.lux !== null ? pt.lux.toFixed(1) + ' lx' : 'null'} · Sound=${pt.sound} · Wi-Fi RSSI=${pt.rssi ?? '--'} dBm`;
+      }
+    }
+
+    $('timelineCanvas').addEventListener('mousemove', (e) => {
+      if (state.points.length === 0) return;
+      const rect = e.target.getBoundingClientRect();
+      const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      state.hoverIdx = Math.round(frac * (state.points.length - 1));
+      drawChart();
+    });
+    $('timelineCanvas').addEventListener('mouseleave', () => {
+      state.hoverIdx = -1;
+      drawChart();
+    });
+    window.addEventListener('resize', drawChart);
+    darkMq.addEventListener('change', drawChart);
+
+    $('btnClear').addEventListener('click', () => {
+      state.points = [];
+      state.events = [];
+      state.rawLines = [];
+      state.records = [];
+      state.pirTriggers = 0;
+      $('eventList').textContent = 'Cleared.';
+      $('rawTail').textContent = 'Cleared.';
+      drawChart();
+    });
+
+    $('btnExport').addEventListener('click', () => {
+      const blob = new Blob([state.records.map((r) => JSON.stringify(r)).join('\n') + '\n'], { type: 'application/x-ndjson' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `mqtt_session_${new Date().toISOString().replace(/[:.]/g, '-')}.jsonl`;
+      a.click();
+    });
+
+    // Connect live SSE stream from mqtt_monitor_server.py
+    const es = new EventSource('/stream');
+    es.onopen = () => {
+      $('sseBadge').innerHTML = '<span class="dot dot-green"></span>BRIDGE: LIVE MQTT';
+    };
+    es.onerror = () => {
+      $('sseBadge').innerHTML = '<span class="dot dot-amber"></span>BRIDGE: RECONNECTING';
+    };
+    es.onmessage = (ev) => {
+      try {
+        handlePacket(JSON.parse(ev.data));
+      } catch (err) {
+        console.error('Bad SSE packet', err);
+      }
+    };
+  </script>
+</body>
+</html>

@@ -1,0 +1,828 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TillYes Home Guardian — Lesson 5 Multisensor Monitor</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--foreground);
+      transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
+    }
+    .btn:hover:not(:disabled) { border-color: var(--primary); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+    .badge-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 9999px;
+      display: inline-block;
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased p-4 m-0">
+  <div class="max-w-6xl mx-auto space-y-3">
+
+    <!-- Header & Controls -->
+    <header class="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
+      <div class="space-y-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <h1 class="text-base font-bold tracking-tight">TillYes Home Guardian — Lesson 5 Multisensor Monitor</h1>
+          <span id="sourceBadge" class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-mono font-semibold border border-[var(--border)] text-[var(--muted-foreground)]">
+            <span class="badge-dot bg-slate-400"></span>
+            IDLE · NO DATA
+          </span>
+          <span id="stateBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-mono font-semibold border border-[var(--border)] text-[var(--muted-foreground)]">
+            STATE: OFFLINE
+          </span>
+        </div>
+        <p id="provenanceLine" class="text-xs font-mono text-[var(--muted-foreground)]">
+          Firmware provenance: awaiting boot banner (FW_NAME / FW_VERSION / BUILD_DATE / PINS)
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-1.5 text-xs">
+        <button id="btnUsb" class="btn btn-primary px-2.5 py-1.5 rounded font-medium">Connect USB</button>
+        <button id="btnSse" class="btn px-2.5 py-1.5 rounded font-medium">Local Bridge (:8765)</button>
+        <button id="btnPaste" class="btn px-2.5 py-1.5 rounded font-medium">Paste Serial Log</button>
+        <button id="btnDemo" class="btn px-2.5 py-1.5 rounded font-medium">Simulated Demo</button>
+        <button id="btnFault" class="btn px-2.5 py-1.5 rounded font-medium hidden">Inject BH1750 Fault</button>
+        <button id="btnExport" class="btn px-2.5 py-1.5 rounded font-medium">Export JSONL</button>
+        <button id="btnClear" class="btn px-2.5 py-1.5 rounded font-medium">Clear</button>
+      </div>
+    </header>
+
+    <!-- Prominent Banner Shown ONLY During Simulated Mode -->
+    <div id="simBanner" class="hidden rounded-lg border border-amber-500/60 bg-amber-500/15 px-3.5 py-2 text-xs font-medium flex flex-wrap items-center justify-between gap-2">
+      <span>SIMULATED DATA ACTIVE — Synthetic readings for UI testing only. Do not record these as hardware results.</span>
+      <button id="btnStopDemo" class="btn px-2 py-0.5 rounded text-xs font-semibold">Stop Simulation</button>
+    </div>
+
+    <!-- Optional Paste Log Drawer -->
+    <section id="pastePanel" class="hidden bg-[var(--card)] border border-[var(--border)] rounded-lg p-3 space-y-2">
+      <div class="flex items-center justify-between">
+        <span class="text-xs font-semibold">Paste real Serial Monitor output from <code class="font-mono">05_multisensor.ino</code> (boot banner + JSON lines)</span>
+        <button id="btnClosePaste" class="btn px-2 py-0.5 rounded text-xs">Close</button>
+      </div>
+      <textarea id="pasteInput" rows="4" placeholder='FW_NAME=05_multisensor FW_VERSION=0.1.0&#10;{"schema_version":"1.0","msg_type":"telemetry","event":null,"device_id":"sensor01","location":"livingroom","uptime_ms":6000,"sequence_id":6,"state":"MONITORING","pir":false,"distance_cm":128.4,"light_lux":115.0,"sound_level_raw":19,"sound_do":false,"health":{"ultrasonic_ok":true,"bh1750_ok":true}}' class="w-full rounded border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] font-mono text-xs p-2"></textarea>
+      <div class="flex items-center justify-between gap-2">
+        <span id="pasteStatus" class="text-xs text-[var(--muted-foreground)]">Supports raw boot lines and JSON telemetry/event lines.</span>
+        <button id="btnLoadPaste" class="btn btn-primary px-3 py-1 rounded text-xs font-medium">Load Into Dashboard</button>
+      </div>
+    </section>
+
+    <!-- 4 Sensor KPI Cards -->
+    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <!-- PIR -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3 space-y-2">
+        <div class="flex items-center justify-between text-xs">
+          <span class="font-semibold">PIR Motion</span>
+          <span class="font-mono text-[var(--muted-foreground)]">GPIO 4 · 5V</span>
+        </div>
+        <div class="flex items-baseline justify-between">
+          <span id="kpiPir" class="text-2xl font-bold font-mono">--</span>
+          <span id="kpiPirCount" class="text-xs font-mono text-[var(--muted-foreground)]">0 triggers</span>
+        </div>
+        <div class="h-1.5 w-full rounded-full bg-[var(--background)] overflow-hidden">
+          <div id="barPir" class="h-full bg-amber-500 transition-all duration-150" style="width: 0%"></div>
+        </div>
+        <div id="kpiPirSub" class="text-xs text-[var(--muted-foreground)] font-mono">Hardware ISR (CHANGE)</div>
+      </div>
+
+      <!-- Ultrasonic -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3 space-y-2">
+        <div class="flex items-center justify-between text-xs">
+          <span class="font-semibold">Ultrasonic (median5)</span>
+          <span id="healthUltra" class="inline-flex items-center gap-1 font-mono text-[var(--muted-foreground)]">
+            <span class="badge-dot bg-slate-400"></span>IO5/6
+          </span>
+        </div>
+        <div class="flex items-baseline justify-between">
+          <span id="kpiDist" class="text-2xl font-bold font-mono tabular-nums">--</span>
+          <span class="text-xs font-mono text-[var(--muted-foreground)]">2–400 cm</span>
+        </div>
+        <div class="h-1.5 w-full rounded-full bg-[var(--background)] overflow-hidden">
+          <div id="barDist" class="h-full bg-sky-500 transition-all duration-150" style="width: 0%"></div>
+        </div>
+        <div id="kpiDistSub" class="text-xs text-[var(--muted-foreground)] font-mono">RCWL-9603D · 3.3V safe</div>
+      </div>
+
+      <!-- Ambient Light -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3 space-y-2">
+        <div class="flex items-center justify-between text-xs">
+          <span class="font-semibold">Ambient Light (BH1750)</span>
+          <span id="healthLight" class="inline-flex items-center gap-1 font-mono text-[var(--muted-foreground)]">
+            <span class="badge-dot bg-slate-400"></span>IO8/9
+          </span>
+        </div>
+        <div class="flex items-baseline justify-between">
+          <span id="kpiLux" class="text-2xl font-bold font-mono tabular-nums">--</span>
+          <span id="kpiLuxTier" class="text-xs font-mono text-[var(--muted-foreground)]">--</span>
+        </div>
+        <div class="h-1.5 w-full rounded-full bg-[var(--background)] overflow-hidden">
+          <div id="barLux" class="h-full bg-emerald-500 transition-all duration-150" style="width: 0%"></div>
+        </div>
+        <div id="kpiLuxSub" class="text-xs text-[var(--muted-foreground)] font-mono">I²C 0x23 · 3.3V</div>
+      </div>
+
+      <!-- Microphone -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3 space-y-2">
+        <div class="flex items-center justify-between text-xs">
+          <span class="font-semibold">Acoustic (50 ms p2p)</span>
+          <span id="kpiSoundDo" class="font-mono px-1.5 py-0.5 rounded border border-[var(--border)] text-[var(--muted-foreground)]">DO: --</span>
+        </div>
+        <div class="flex items-baseline justify-between">
+          <span id="kpiSound" class="text-2xl font-bold font-mono tabular-nums">--</span>
+          <span class="text-xs font-mono text-[var(--muted-foreground)]">raw ADC1</span>
+        </div>
+        <div class="h-1.5 w-full rounded-full bg-[var(--background)] overflow-hidden">
+          <div id="barSound" class="h-full bg-pink-500 transition-all duration-150" style="width: 0%"></div>
+        </div>
+        <div class="text-xs text-[var(--muted-foreground)] font-mono">IO10/IO1 (AO) · IO7 (DO) · No audio saved</div>
+      </div>
+    </section>
+
+    <!-- Synchronized Multimodal Time-Series Chart -->
+    <section class="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3 space-y-2">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="font-semibold">Synchronized Multimodal Timeline (Last 60 Samples · Null-Safe)</div>
+        <div class="flex flex-wrap items-center gap-3 font-mono text-[var(--muted-foreground)]">
+          <span class="inline-flex items-center gap-1"><span class="badge-dot bg-sky-500"></span>Distance (cm)</span>
+          <span class="inline-flex items-center gap-1"><span class="badge-dot bg-emerald-500"></span>Light (lux)</span>
+          <span class="inline-flex items-center gap-1"><span class="badge-dot bg-pink-500"></span>Sound (p2p)</span>
+          <span class="inline-flex items-center gap-1"><span class="badge-dot bg-amber-500"></span>PIR Active Band</span>
+        </div>
+      </div>
+      <div id="chartInspector" class="text-xs font-mono text-[var(--muted-foreground)] bg-[var(--background)] border border-[var(--card-border)] rounded px-2.5 py-1">
+        Hover over the chart to inspect exact timestamp (HH:MM:SS) and all 4 sensor values
+      </div>
+      <div class="w-full">
+        <canvas id="timelineCanvas" class="w-full block rounded cursor-crosshair" style="height: 255px;"></canvas>
+      </div>
+    </section>
+
+    <!-- Bottom Row: Event Timeline + Raw Telemetry Inspector -->
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+      <!-- Event Timeline with True/False Alarm Annotation -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3 flex flex-col gap-2">
+        <div class="flex items-center justify-between text-xs">
+          <span class="font-semibold">Event Timeline &amp; Ground-Truth Tagging</span>
+          <span id="eventSummary" class="font-mono text-[var(--muted-foreground)]">0 events</span>
+        </div>
+        <div id="eventList" class="divide-y divide-[var(--card-border)] max-h-56 overflow-y-auto text-xs font-mono">
+          <div class="py-6 text-center text-[var(--muted-foreground)]">No events yet. Connect ESP32-S3, paste real Serial logs, or start Simulated Demo.</div>
+        </div>
+      </div>
+
+      <!-- Raw Serial & Packet Health -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-lg p-3 flex flex-col gap-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span class="font-semibold">Live Serial Tail &amp; Stream Health</span>
+          <div class="flex items-center gap-3 font-mono text-[var(--muted-foreground)]">
+            <span id="statSeq">seq: --</span>
+            <span id="statUptime">uptime: --</span>
+            <span id="statPackets">pkts: 0</span>
+          </div>
+        </div>
+        <pre id="serialTail" class="bg-[var(--background)] border border-[var(--card-border)] rounded p-2 text-xs font-mono max-h-56 overflow-y-auto whitespace-pre-wrap break-all text-[var(--muted-foreground)] m-0">Waiting for incoming lines...</pre>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const MAX_POINTS = 60;
+    const MAX_LOG_LINES = 80;
+    const MAX_EVENTS = 100;
+
+    const state = {
+      source: 'IDLE', // IDLE | LIVE_USB | LIVE_SSE | IMPORTED_REAL | SIMULATED
+      points: [],
+      events: [],
+      rawLog: [],
+      records: [],
+      pirTriggers: 0,
+      lastPir: false,
+      lastState: null,
+      provenance: {},
+      demoTimer: null,
+      demoSeq: 0,
+      demoUptime: 0,
+      demoFaultBh1750: false,
+      sse: null,
+      serialPort: null,
+      serialReader: null,
+      hoverIdx: -1,
+    };
+
+    const el = (id) => document.getElementById(id);
+
+    function setSource(src, detail) {
+      state.source = src;
+      const badge = el('sourceBadge');
+      const simBanner = el('simBanner');
+      const btnFault = el('btnFault');
+
+      const map = {
+        IDLE: ['bg-slate-400', 'IDLE · NO DATA'],
+        LIVE_USB: ['bg-emerald-500', 'LIVE HARDWARE · USB SERIAL'],
+        LIVE_SSE: ['bg-emerald-500', 'LIVE HARDWARE · LOCAL BRIDGE'],
+        IMPORTED_REAL: ['bg-sky-500', 'IMPORTED LOG · REAL'],
+        SIMULATED: ['bg-amber-500', 'SIMULATED DEMO · NOT REAL'],
+      };
+      const [dotCls, label] = map[src] || map.IDLE;
+      badge.innerHTML = `<span class="badge-dot ${dotCls}"></span>${detail || label}`;
+
+      const isSim = src === 'SIMULATED';
+      simBanner.classList.toggle('hidden', !isSim);
+      btnFault.classList.toggle('hidden', !isSim);
+      el('btnDemo').textContent = isSim ? 'Stop Demo' : 'Simulated Demo';
+    }
+
+    function updateStateBadge(sysState) {
+      const b = el('stateBadge');
+      b.textContent = `STATE: ${sysState || 'OFFLINE'}`;
+      b.className = 'inline-flex items-center px-2 py-0.5 rounded-full text-xs font-mono font-semibold border ';
+      if (sysState === 'MONITORING') {
+        b.className += 'border-emerald-500/50 bg-emerald-500/15 text-emerald-500';
+      } else if (sysState === 'DEGRADED') {
+        b.className += 'border-red-500/50 bg-red-500/15 text-red-500';
+      } else if (sysState === 'WARMUP') {
+        b.className += 'border-amber-500/50 bg-amber-500/15 text-amber-500';
+      } else {
+        b.className += 'border-[var(--border)] text-[var(--muted-foreground)]';
+      }
+    }
+
+    function updateProvenanceUI() {
+      const p = state.provenance;
+      const parts = [];
+      if (p.fw) parts.push(`FW=${p.fw}`);
+      if (p.ver) parts.push(`v${p.ver}`);
+      if (p.build) parts.push(`BUILT=${p.build}`);
+      if (p.heap) parts.push(`HEAP=${p.heap}B`);
+      if (p.pins) parts.push(`PINS[${p.pins}]`);
+      if (parts.length > 0) {
+        el('provenanceLine').textContent = `Firmware provenance: ${parts.join(' · ')}`;
+      }
+    }
+
+    function parseLine(rawLine, sourceOverride) {
+      const line = rawLine.trim();
+      if (!line) return;
+
+      state.rawLog.push(line);
+      if (state.rawLog.length > MAX_LOG_LINES) state.rawLog.shift();
+      const tail = el('serialTail');
+      tail.textContent = state.rawLog.join('\n');
+      tail.scrollTop = tail.scrollHeight;
+
+      // Parse boot banner provenance lines
+      if (line.includes('FW_NAME=')) {
+        const mName = line.match(/FW_NAME=(\S+)/);
+        const mVer = line.match(/FW_VERSION=(\S+)/);
+        if (mName) state.provenance.fw = mName[1];
+        if (mVer) state.provenance.ver = mVer[1];
+        updateProvenanceUI();
+        return;
+      }
+      if (line.includes('BUILD_DATE=')) {
+        const mDate = line.match(/BUILD_DATE=(.+?)\s+BUILD_TIME=(\S+)/);
+        if (mDate) state.provenance.build = `${mDate[1]} ${mDate[2]}`;
+        updateProvenanceUI();
+        return;
+      }
+      if (line.includes('FREE_HEAP=')) {
+        const mHeap = line.match(/FREE_HEAP=(\d+)/);
+        if (mHeap) state.provenance.heap = mHeap[1];
+        updateProvenanceUI();
+        return;
+      }
+      if (line.startsWith('PINS:')) {
+        state.provenance.pins = line.replace('PINS:', '').trim();
+        updateProvenanceUI();
+        return;
+      }
+
+      if (!line.startsWith('{')) return;
+      let pkt;
+      try {
+        pkt = JSON.parse(line);
+      } catch {
+        return;
+      }
+
+      const dataOrigin = pkt.data_source === 'SIMULATED' ? 'SIMULATED' : (sourceOverride || state.source);
+      if (pkt.data_source === 'SIMULATED' && state.source !== 'SIMULATED') {
+        setSource('SIMULATED', 'SIMULATED DEMO · FROM BRIDGE');
+      }
+
+      const record = { ...pkt, _received_iso: new Date().toISOString(), _source: dataOrigin };
+      state.records.push(record);
+
+      // Update KPIs
+      const pir = Boolean(pkt.pir);
+      if (pir && !state.lastPir) state.pirTriggers++;
+      state.lastPir = pir;
+      el('kpiPir').textContent = pir ? 'MOTION' : 'CLEAR';
+      el('kpiPir').className = `text-2xl font-bold font-mono ${pir ? 'text-amber-500' : ''}`;
+      el('barPir').style.width = pir ? '100%' : '0%';
+      el('kpiPirCount').textContent = `${state.pirTriggers} trigger${state.pirTriggers === 1 ? '' : 's'}`;
+
+      const dist = (typeof pkt.distance_cm === 'number') ? pkt.distance_cm : null;
+      const ultraOk = pkt.health ? Boolean(pkt.health.ultrasonic_ok) : dist !== null;
+      el('kpiDist').textContent = dist !== null ? `${dist.toFixed(1)} cm` : 'NULL';
+      el('barDist').style.width = dist !== null ? `${Math.min(100, Math.max(2, (dist / 400) * 100))}%` : '0%';
+      el('healthUltra').innerHTML = `<span class="badge-dot ${ultraOk ? 'bg-emerald-500' : 'bg-red-500'}"></span>${ultraOk ? 'OK' : 'FAULT'}`;
+
+      const lux = (typeof pkt.light_lux === 'number') ? pkt.light_lux : null;
+      const lightOk = pkt.health ? Boolean(pkt.health.bh1750_ok) : lux !== null;
+      el('kpiLux').textContent = lux !== null ? `${lux.toFixed(1)} lx` : 'NULL';
+      const tier = lux === null ? 'FAIL' : (lux < 10 ? 'DARK' : lux < 80 ? 'DIM' : lux < 350 ? 'NORMAL' : 'BRIGHT');
+      el('kpiLuxTier').textContent = tier;
+      el('barLux').style.width = lux !== null ? `${Math.min(100, Math.max(2, (Math.log10(lux + 1) / 3.2) * 100))}%` : '0%';
+      el('healthLight').innerHTML = `<span class="badge-dot ${lightOk ? 'bg-emerald-500' : 'bg-red-500'}"></span>${lightOk ? 'OK' : 'FAULT'}`;
+
+      const snd = (typeof pkt.sound_level_raw === 'number') ? pkt.sound_level_raw : 0;
+      const sndDo = Boolean(pkt.sound_do);
+      el('kpiSound').textContent = `${snd}`;
+      el('barSound').style.width = `${Math.min(100, (snd / 1000) * 100)}%`;
+      el('kpiSoundDo').textContent = sndDo ? 'DO: HIGH' : 'DO: LOW';
+      el('kpiSoundDo').className = `font-mono px-1.5 py-0.5 rounded border ${sndDo ? 'border-pink-500/60 bg-pink-500/15 text-pink-500' : 'border-[var(--border)] text-[var(--muted-foreground)]'}`;
+
+      updateStateBadge(pkt.state);
+      el('statSeq').textContent = `seq: ${pkt.sequence_id ?? '--'}`;
+      el('statUptime').textContent = `uptime: ${typeof pkt.uptime_ms === 'number' ? (pkt.uptime_ms / 1000).toFixed(1) + 's' : '--'}`;
+      el('statPackets').textContent = `pkts: ${state.records.length}`;
+
+      // Track state transitions as events too
+      if (state.lastState && pkt.state && pkt.state !== state.lastState) {
+        pushEvent(`STATE_${pkt.state}`, pkt);
+      }
+      state.lastState = pkt.state;
+
+      if (pkt.event) {
+        pushEvent(pkt.event, pkt);
+      }
+
+      const dt = pkt.received_at ? new Date(pkt.received_at) : new Date();
+      const timeStr = Number.isNaN(dt.getTime())
+        ? new Date().toLocaleTimeString([], { hour12: false })
+        : dt.toLocaleTimeString([], { hour12: false });
+
+      state.points.push({
+        t: pkt.uptime_ms ?? state.points.length * 1000,
+        timeStr,
+        iso: pkt.received_at || dt.toISOString(),
+        pir,
+        dist,
+        lux,
+        snd,
+        event: pkt.event || null,
+      });
+      if (state.points.length > MAX_POINTS) state.points.shift();
+
+      drawTimeline();
+    }
+
+    function pushEvent(label, pkt) {
+      const item = {
+        id: state.events.length + 1,
+        time: new Date().toLocaleTimeString(),
+        seq: pkt.sequence_id ?? '--',
+        label,
+        dist: typeof pkt.distance_cm === 'number' ? `${pkt.distance_cm.toFixed(1)}cm` : 'null',
+        lux: typeof pkt.light_lux === 'number' ? `${pkt.light_lux.toFixed(1)}lx` : 'null',
+        snd: pkt.sound_level_raw ?? 0,
+        tag: null, // 'TRUE' | 'FALSE'
+      };
+      state.events.unshift(item);
+      if (state.events.length > MAX_EVENTS) state.events.pop();
+      renderEvents();
+    }
+
+    function renderEvents() {
+      const list = el('eventList');
+      el('eventSummary').textContent = `${state.events.length} event${state.events.length === 1 ? '' : 's'}`;
+      if (state.events.length === 0) {
+        list.innerHTML = '<div class="py-6 text-center text-[var(--muted-foreground)]">No events recorded yet.</div>';
+        return;
+      }
+      list.innerHTML = state.events.map((ev, idx) => {
+        const badgeColor = ev.label.includes('PIR') ? 'text-amber-500'
+          : ev.label.includes('SOUND') ? 'text-pink-500'
+          : ev.label.includes('LIGHT') ? 'text-emerald-500'
+          : ev.label.includes('DEGRADED') ? 'text-red-500' : 'text-sky-500';
+        const trueCls = ev.tag === 'TRUE' ? 'btn-primary' : '';
+        const falseCls = ev.tag === 'FALSE' ? 'border-red-500 bg-red-500/20 text-red-500' : '';
+        return `
+          <div class="py-1.5 flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <span class="text-[var(--muted-foreground)]">${ev.time}</span>
+              <span class="font-bold ml-1.5 ${badgeColor}">${ev.label}</span>
+              <span class="text-[var(--muted-foreground)] ml-1.5">d=${ev.dist} l=${ev.lux} s=${ev.snd}</span>
+            </div>
+            <div class="shrink-0 flex items-center gap-1">
+              <button onclick="tagEvent(${idx}, 'TRUE')" class="btn ${trueCls} px-1.5 py-0.5 rounded text-[11px]">True</button>
+              <button onclick="tagEvent(${idx}, 'FALSE')" class="btn ${falseCls} px-1.5 py-0.5 rounded text-[11px]">False</button>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    window.tagEvent = (idx, tag) => {
+      if (!state.events[idx]) return;
+      state.events[idx].tag = state.events[idx].tag === tag ? null : tag;
+      renderEvents();
+    };
+
+    function drawTimeline() {
+      const canvas = el('timelineCanvas');
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width === 0) return;
+      canvas.width = Math.round(rect.width * dpr);
+      canvas.height = Math.round(rect.height * dpr);
+      const ctx = canvas.getContext('2d');
+      ctx.scale(dpr, dpr);
+
+      const cs = getComputedStyle(document.documentElement);
+      const fg = cs.getPropertyValue('--foreground').trim() || '#e2e8f0';
+      const muted = cs.getPropertyValue('--muted-foreground').trim() || '#94a3b8';
+      const border = cs.getPropertyValue('--card-border').trim() || '#334155';
+
+      const W = rect.width;
+      const H = rect.height;
+      ctx.clearRect(0, 0, W, H);
+
+      const padL = 58, padR = 16, padT = 8, padB = 26;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const lanes = [
+        { key: 'dist', label: 'Dist cm', color: '#0ea5e9', min: 0, max: 300 },
+        { key: 'lux',  label: 'Lux',     color: '#10b981', min: 0, max: 500 },
+        { key: 'snd',  label: 'Mic p2p', color: '#ec4899', min: 0, max: 600 },
+      ];
+      const laneH = plotH / lanes.length;
+
+      // Dynamic scaling if values exceed default max
+      lanes.forEach((l) => {
+        const vals = state.points.map((p) => p[l.key]).filter((v) => typeof v === 'number');
+        if (vals.length) {
+          const mx = Math.max(...vals);
+          if (mx > l.max) l.max = Math.ceil(mx * 1.15);
+        }
+      });
+
+      const n = state.points.length;
+      const xForIndex = (i) => padL + (i / (MAX_POINTS - 1)) * plotW;
+
+      // Vertical timestamp gridlines & HH:MM:SS X-axis labels
+      if (n > 0) {
+        const tickCount = Math.min(6, n);
+        const tickIndices = new Set();
+        for (let t = 0; t < tickCount; t++) {
+          const idx = tickCount === 1 ? 0 : Math.round((t * (n - 1)) / (tickCount - 1));
+          tickIndices.add(idx);
+        }
+        ctx.font = '10.5px ui-monospace, SFMono-Regular, monospace';
+        tickIndices.forEach((idx) => {
+          const x = xForIndex(idx);
+          ctx.strokeStyle = border;
+          ctx.lineWidth = 1;
+          ctx.setLineDash([2, 3]);
+          ctx.beginPath();
+          ctx.moveTo(x, padT);
+          ctx.lineTo(x, padT + plotH);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.fillStyle = muted;
+          const lbl = state.points[idx].timeStr || '';
+          const tw = ctx.measureText(lbl).width;
+          const clampedX = Math.min(W - padR - tw, Math.max(padL, x - tw / 2));
+          ctx.fillText(lbl, clampedX, H - 7);
+        });
+      }
+
+      // PIR active vertical bands across all lanes
+      if (n > 1) {
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
+        for (let i = 0; i < n; i++) {
+          if (state.points[i].pir) {
+            const x = xForIndex(i);
+            const w = plotW / (MAX_POINTS - 1) + 1;
+            ctx.fillRect(x, padT, w, plotH);
+          }
+        }
+      }
+
+      lanes.forEach((lane, idx) => {
+        const yTop = padT + idx * laneH;
+        const yBot = yTop + laneH - 6;
+        const innerH = yBot - (yTop + 4);
+
+        // Divider line
+        ctx.strokeStyle = border;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(padL, yBot);
+        ctx.lineTo(W - padR, yBot);
+        ctx.stroke();
+
+        // Lane label
+        ctx.fillStyle = muted;
+        ctx.font = '11px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillText(lane.label, 4, yTop + 14);
+        ctx.fillText(String(lane.max), 4, yTop + 28);
+
+        if (n === 0) return;
+
+        // Draw null-safe polyline
+        ctx.strokeStyle = lane.color;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        let penDown = false;
+        for (let i = 0; i < n; i++) {
+          const val = state.points[i][lane.key];
+          if (typeof val !== 'number') {
+            penDown = false;
+            continue;
+          }
+          const x = xForIndex(i);
+          const clamped = Math.min(lane.max, Math.max(lane.min, val));
+          const y = yBot - ((clamped - lane.min) / (lane.max - lane.min)) * innerH;
+          if (!penDown) {
+            ctx.moveTo(x, y);
+            penDown = true;
+          } else {
+            ctx.lineTo(x, y);
+          }
+        }
+        ctx.stroke();
+
+        // Highlight hovered point dot on this lane
+        if (state.hoverIdx >= 0 && state.hoverIdx < n) {
+          const val = state.points[state.hoverIdx][lane.key];
+          if (typeof val === 'number') {
+            const hx = xForIndex(state.hoverIdx);
+            const clamped = Math.min(lane.max, Math.max(lane.min, val));
+            const hy = yBot - ((clamped - lane.min) / (lane.max - lane.min)) * innerH;
+            ctx.fillStyle = lane.color;
+            ctx.beginPath();
+            ctx.arc(hx, hy, 4, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      });
+
+      // Vertical hover crosshair line
+      if (state.hoverIdx >= 0 && state.hoverIdx < n) {
+        const hx = xForIndex(state.hoverIdx);
+        ctx.strokeStyle = fg;
+        ctx.globalAlpha = 0.55;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(hx, padT);
+        ctx.lineTo(hx, padT + plotH);
+        ctx.stroke();
+        ctx.globalAlpha = 1.0;
+      }
+
+      if (n === 0) {
+        ctx.fillStyle = muted;
+        ctx.font = '12px ui-monospace, SFMono-Regular, monospace';
+        ctx.fillText('Awaiting telemetry stream...', padL + 16, H / 2);
+      }
+    }
+
+    // Interactive chart crosshair hover
+    const timelineCanvas = el('timelineCanvas');
+    timelineCanvas.addEventListener('mousemove', (ev) => {
+      const n = state.points.length;
+      if (n === 0) return;
+      const rect = timelineCanvas.getBoundingClientRect();
+      const padL = 58, padR = 16;
+      const plotW = rect.width - padL - padR;
+      const relX = ev.clientX - rect.left - padL;
+      const rawIdx = Math.round((relX / plotW) * (MAX_POINTS - 1));
+      const idx = Math.max(0, Math.min(n - 1, rawIdx));
+      state.hoverIdx = idx;
+      const p = state.points[idx];
+      const dTxt = typeof p.dist === 'number' ? `${p.dist.toFixed(1)} cm` : 'null';
+      const lTxt = typeof p.lux === 'number' ? `${p.lux.toFixed(1)} lx` : 'null';
+      const evTxt = p.event ? ` · EVENT=${p.event}` : '';
+      el('chartInspector').textContent =
+        `[${p.timeStr}] PIR=${p.pir ? 'MOTION' : 'CLEAR'} · Dist=${dTxt} · Lux=${lTxt} · Sound=${p.snd}${evTxt}`;
+      drawTimeline();
+    });
+    timelineCanvas.addEventListener('mouseleave', () => {
+      state.hoverIdx = -1;
+      el('chartInspector').textContent =
+        'Hover over the chart to inspect exact timestamp (HH:MM:SS) and all 4 sensor values';
+      drawTimeline();
+    });
+
+    // --- Connections ---
+    function stopAllSources() {
+      if (state.demoTimer) {
+        clearInterval(state.demoTimer);
+        state.demoTimer = null;
+      }
+      if (state.sse) {
+        state.sse.close();
+        state.sse = null;
+      }
+      if (state.serialReader) {
+        state.serialReader.cancel().catch(() => {});
+        state.serialReader = null;
+      }
+      if (state.serialPort) {
+        state.serialPort.close().catch(() => {});
+        state.serialPort = null;
+      }
+    }
+
+    async function connectUsb() {
+      if (!('serial' in navigator)) {
+        alert('Web Serial is not available in this embedded view. Use "Local Bridge (:8765)" with lesson5_monitor_server.py or open in Chrome/Edge, or use "Paste Serial Log".');
+        return;
+      }
+      try {
+        stopAllSources();
+        const port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 115200 });
+        try {
+          await port.setSignals({ dataTerminalReady: true, requestToSend: false });
+        } catch (_) {}
+        state.serialPort = port;
+        setSource('LIVE_USB');
+        el('serialTail').textContent = 'USB Serial opened at 115200 baud (DTR=on). Waiting for lines from ESP32-S3 (tap RST once if silent)...';
+        const decoder = new TextDecoderStream();
+        port.readable.pipeTo(decoder.writable);
+        const reader = decoder.readable.getReader();
+        state.serialReader = reader;
+        let buf = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += value;
+          const lines = buf.split(/\r?\n/);
+          buf = lines.pop();
+          lines.forEach((l) => parseLine(l, 'LIVE_USB'));
+        }
+      } catch (err) {
+        if (err.name !== 'NotFoundError') {
+          el('serialTail').textContent += `\n[USB Error] ${err.message}`;
+        }
+      }
+    }
+
+    function connectSse(url = '/stream') {
+      stopAllSources();
+      const target = window.location.protocol.startsWith('http') ? url : 'http://127.0.0.1:8765/stream';
+      const es = new EventSource(target);
+      state.sse = es;
+      es.onopen = () => setSource('LIVE_SSE');
+      es.onmessage = (ev) => parseLine(ev.data, 'LIVE_SSE');
+      es.onerror = () => {
+        if (state.source !== 'LIVE_SSE') {
+          el('serialTail').textContent = `Could not reach local bridge at ${target}.\nStart lesson5_monitor_server.py on your Mac, or click "Simulated Demo" / "Paste Serial Log".`;
+          es.close();
+          state.sse = null;
+          setSource('IDLE');
+        }
+      };
+    }
+
+    function toggleDemo() {
+      if (state.demoTimer) {
+        stopAllSources();
+        setSource('IDLE');
+        return;
+      }
+      stopAllSources();
+      setSource('SIMULATED');
+      state.demoSeq = 0;
+      state.demoUptime = 0;
+      state.demoFaultBh1750 = false;
+
+      parseLine('FW_NAME=05_multisensor FW_VERSION=0.1.0-SIM', 'SIMULATED');
+      parseLine('BUILD_DATE=SIMULATED BUILD_TIME=DEMO', 'SIMULATED');
+      parseLine('PINS: PIR=4 TRIG=5 ECHO=6 MIC_AO=1 MIC_DO=7 SDA=8 SCL=9', 'SIMULATED');
+
+      let dist = 165.0;
+      let lux = 140.0;
+
+      state.demoTimer = setInterval(() => {
+        state.demoSeq++;
+        state.demoUptime += 1000;
+        const warmup = state.demoUptime <= 4000;
+        const walkCycle = state.demoSeq % 18;
+        const pir = !warmup && walkCycle >= 5 && walkCycle <= 10;
+        if (pir) {
+          dist = Math.max(42, dist - 14 + (Math.random() - 0.5) * 6);
+        } else {
+          dist = Math.min(185, dist + 9 + (Math.random() - 0.5) * 4);
+        }
+
+        let snd = Math.round(14 + Math.random() * 18);
+        let event = null;
+        if (!warmup && walkCycle === 5) event = 'PIR_MOTION_START';
+        if (!warmup && walkCycle === 11) event = 'PIR_MOTION_END';
+        if (!warmup && state.demoSeq % 13 === 0) {
+          snd = Math.round(280 + Math.random() * 220);
+          event = 'SOUND_EVENT';
+        }
+        if (!warmup && !state.demoFaultBh1750 && state.demoSeq % 22 === 0) {
+          lux = lux > 200 ? 65 : 310;
+          event = 'LIGHT_CHANGE';
+        } else {
+          lux = Math.max(5, lux + (Math.random() - 0.5) * 3);
+        }
+
+        const bhOk = !state.demoFaultBh1750;
+        const pkt = {
+          schema_version: '1.0',
+          data_source: 'SIMULATED',
+          msg_type: event ? 'event' : 'telemetry',
+          event,
+          device_id: 'sensor01',
+          location: 'livingroom',
+          uptime_ms: state.demoUptime,
+          sequence_id: state.demoSeq,
+          state: warmup ? 'WARMUP' : (bhOk ? 'MONITORING' : 'DEGRADED'),
+          pir,
+          distance_cm: Number(dist.toFixed(1)),
+          light_lux: bhOk ? Number(lux.toFixed(1)) : null,
+          sound_level_raw: snd,
+          sound_do: snd >= 250,
+          health: { ultrasonic_ok: true, bh1750_ok: bhOk },
+        };
+        parseLine(JSON.stringify(pkt), 'SIMULATED');
+      }, 850);
+    }
+
+    // --- Event Listeners ---
+    el('btnUsb').addEventListener('click', connectUsb);
+    el('btnSse').addEventListener('click', () => connectSse());
+    el('btnDemo').addEventListener('click', toggleDemo);
+    el('btnStopDemo').addEventListener('click', toggleDemo);
+    el('btnFault').addEventListener('click', () => {
+      state.demoFaultBh1750 = !state.demoFaultBh1750;
+      el('btnFault').textContent = state.demoFaultBh1750 ? 'Restore BH1750' : 'Inject BH1750 Fault';
+    });
+    el('btnPaste').addEventListener('click', () => el('pastePanel').classList.toggle('hidden'));
+    el('btnClosePaste').addEventListener('click', () => el('pastePanel').classList.add('hidden'));
+    el('btnLoadPaste').addEventListener('click', () => {
+      stopAllSources();
+      const lines = el('pasteInput').value.split(/\r?\n/).filter((l) => l.trim());
+      if (!lines.length) return;
+      setSource('IMPORTED_REAL');
+      lines.forEach((l) => parseLine(l, 'IMPORTED_REAL'));
+      el('pasteStatus').textContent = `Loaded ${lines.length} lines.`;
+    });
+    el('btnExport').addEventListener('click', () => {
+      if (!state.records.length) {
+        alert('No telemetry packets captured yet.');
+        return;
+      }
+      const payload = state.records.map((r) => JSON.stringify(r)).join('\n') + '\n';
+      const blob = new Blob([payload], { type: 'application/x-ndjson' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `tillyes_lesson5_${state.source.toLowerCase()}.jsonl`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+    el('btnClear').addEventListener('click', () => {
+      state.points = [];
+      state.events = [];
+      state.rawLog = [];
+      state.records = [];
+      state.pirTriggers = 0;
+      state.lastPir = false;
+      state.lastState = null;
+      el('serialTail').textContent = 'Cleared.';
+      renderEvents();
+      drawTimeline();
+    });
+
+    window.addEventListener('resize', drawTimeline);
+    window.addEventListener('themechange', drawTimeline);
+    drawTimeline();
+
+    // Auto-connect to /stream when served directly by lesson5_monitor_server.py
+    if (window.location.protocol.startsWith('http') && window.location.port === '8765') {
+      connectSse('/stream');
+    }
+  </script>
+</body>
+</html>

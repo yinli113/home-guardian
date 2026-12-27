@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TillYes Home Guardian — Lesson 5 Breadboard Wiring Diagram</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    .circuit-group { transition: opacity 160ms ease; }
+    .wire {
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      cursor: pointer;
+      transition: stroke-width 140ms ease, opacity 160ms ease;
+    }
+    .wire:hover { stroke-width: 4.8 !important; }
+    .dimmed { opacity: 0.13; }
+    .filter-btn {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--foreground);
+      transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+    }
+    .filter-btn:hover { border-color: var(--primary); }
+    .filter-btn.active {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      border-color: var(--primary);
+    }
+  </style>
+</head>
+<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0">
+  <div class="py-1.5 space-y-2">
+    <!-- Filter & Export Bar -->
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[var(--card-border)]">
+      <div class="flex flex-wrap items-center gap-1.5 text-xs" id="filters">
+        <button class="filter-btn active px-2 py-1 rounded font-medium" data-filter="all">All</button>
+        <button class="filter-btn px-2 py-1 rounded font-medium" data-filter="rails">Breadboard Rails (9 F-M)</button>
+        <button class="filter-btn px-2 py-1 rounded font-medium" data-filter="direct">Direct Wires (8 F-F)</button>
+        <button class="filter-btn px-2 py-1 rounded font-medium" data-filter="pir">PIR</button>
+        <button class="filter-btn px-2 py-1 rounded font-medium" data-filter="ultrasonic">HC-SR04</button>
+        <button class="filter-btn px-2 py-1 rounded font-medium" data-filter="mic">Mic</button>
+        <button class="filter-btn px-2 py-1 rounded font-medium" data-filter="light">BH1750</button>
+      </div>
+      <div class="flex items-center gap-1.5 text-xs">
+        <button id="exportPng" class="filter-btn px-2 py-1 rounded font-medium">Download PNG</button>
+        <button id="exportSvg" class="filter-btn px-2 py-1 rounded font-medium">SVG</button>
+      </div>
+    </div>
+
+    <!-- Live Wire Inspector -->
+    <div class="flex items-center justify-between gap-2 px-2.5 py-1 rounded border border-[var(--card-border)] bg-[var(--card)] text-xs">
+      <span id="inspector" class="font-mono truncate text-[var(--foreground)]">
+        Hover any jumper wire to see jumper type (F-M vs F-F), pin mapping &amp; breadboard rail
+      </span>
+      <span class="shrink-0 font-mono text-[var(--muted-foreground)]">1 Breadboard · 17 Jumpers</span>
+    </div>
+
+    <!-- Full Breadboard Schematic SVG -->
+    <div class="w-full rounded border border-[var(--card-border)] bg-[var(--card)] overflow-hidden">
+      <svg id="circuitSvg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 600" class="w-full h-auto block" role="img" aria-label="TillYes Home Guardian Lesson 5 Breadboard Wiring Diagram">
+        <defs>
+          <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+            <path d="M 20 0 L 0 0 0 20" fill="none" stroke="currentColor" stroke-opacity="0.06" stroke-width="1" />
+          </pattern>
+          <!-- Realistic breadboard hole strip pattern -->
+          <pattern id="bbHoles" width="16" height="16" patternUnits="userSpaceOnUse">
+            <rect x="6" y="6" width="4.5" height="4.5" rx="1" fill="#475569" fill-opacity="0.55" />
+          </pattern>
+        </defs>
+
+        <!-- Background Grid -->
+        <rect x="0" y="0" width="1120" height="600" fill="url(#grid)" />
+
+        <!-- ==================== SOLDERLESS BREADBOARD ==================== -->
+        <g id="breadboard">
+          <!-- Outer white plastic body -->
+          <rect x="36" y="144" width="1048" height="100" rx="8" fill="#f1f5f9" stroke="#64748b" stroke-width="2" />
+          <!-- Top Power Rail Band -->
+          <rect x="44" y="150" width="1032" height="46" rx="4" fill="#ffffff" stroke="#cbd5e1" stroke-width="1" />
+          <!-- Red (+) stripe -->
+          <line x1="62" y1="157" x2="1064" y2="157" stroke="#ef4444" stroke-width="2" />
+          <!-- Internal connected copper bus underneath (+) holes -->
+          <line x1="68" y1="167" x2="1060" y2="167" stroke="#f97316" stroke-width="4" stroke-opacity="0.28" stroke-dasharray="6 4" />
+          <!-- Row of (+) holes -->
+          <rect x="64" y="160" width="996" height="14" fill="url(#bbHoles)" />
+          <text x="53" y="171" text-anchor="middle" font-size="13" font-weight="800" fill="#dc2626">+</text>
+
+          <!-- Internal connected copper bus underneath (-) holes -->
+          <line x1="68" y1="185" x2="1060" y2="185" stroke="#2563eb" stroke-width="4" stroke-opacity="0.24" stroke-dasharray="6 4" />
+          <!-- Row of (-) holes -->
+          <rect x="64" y="178" width="996" height="14" fill="url(#bbHoles)" />
+          <!-- Blue (-) stripe -->
+          <line x1="62" y1="193" x2="1064" y2="193" stroke="#2563eb" stroke-width="2" />
+          <text x="53" y="189" text-anchor="middle" font-size="14" font-weight="800" fill="#2563eb">-</text>
+
+          <!-- Rail Badges in Open Gaps (Zero Wire Overlap) -->
+          <rect x="288" y="157" width="132" height="18" rx="4" fill="#ea580c" />
+          <text x="354" y="170" text-anchor="middle" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, monospace" fill="#ffffff">+ RAIL = 3.3V HUB</text>
+
+          <rect x="646" y="176" width="142" height="18" rx="4" fill="#1d4ed8" />
+          <text x="717" y="189" text-anchor="middle" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, monospace" fill="#ffffff">- RAIL = COMMON GND</text>
+
+          <!-- Middle Breadboard Terminal Area (a-e / center ravine / f-j) -->
+          <rect x="44" y="200" width="1032" height="38" rx="3" fill="#e2e8f0" fill-opacity="0.65" />
+          <rect x="64" y="200" width="996" height="14" fill="url(#bbHoles)" opacity="0.65" />
+          <rect x="64" y="224" width="996" height="14" fill="url(#bbHoles)" opacity="0.65" />
+          <!-- Center Ravine -->
+          <rect x="44" y="214" width="1032" height="10" fill="#cbd5e1" />
+          <rect x="282" y="211" width="556" height="16" rx="4" fill="#0f172a" fill-opacity="0.82" />
+          <text x="560" y="222.5" text-anchor="middle" font-size="9.8" font-weight="600" font-family="ui-monospace, SFMono-Regular, monospace" fill="#f8fafc">
+            SOLDERLESS BREADBOARD: hidden metal strips connect all (+) holes together &amp; all (-) holes together
+          </text>
+        </g>
+
+        <!-- ==================== WIRES: BREADBOARD POWER RAILS (9 F-M JUMPERS) ==================== -->
+        <!-- 3.3V (+) Rail Jumpers (4 total) -->
+        <g class="circuit-group" data-groups="rails,light">
+          <path class="wire" stroke="#f97316" stroke-width="3.4" d="M 86 120 L 86 167"
+            data-info="[F-M Jumper 1/4 on + Rail] BH1750 VCC -> Breadboard (+) 3.3V rail hole" />
+          <circle cx="86" cy="167" r="5" fill="#f97316" stroke="#ffffff" stroke-width="1.5" />
+        </g>
+        <g class="circuit-group" data-groups="rails,ultrasonic">
+          <path class="wire" stroke="#f97316" stroke-width="3.4" d="M 440 120 L 440 167"
+            data-info="[F-M Jumper 2/4 on + Rail] HC-SR04 Vcc -> Breadboard (+) 3.3V rail hole (keeps Echo 3.3V safe!)" />
+          <circle cx="440" cy="167" r="5" fill="#f97316" stroke="#ffffff" stroke-width="1.5" />
+        </g>
+        <g class="circuit-group" data-groups="rails,mic">
+          <path class="wire" stroke="#f97316" stroke-width="3.4" d="M 896 120 L 896 167"
+            data-info="[F-M Jumper 3/4 on + Rail] Microphone + -> Breadboard (+) 3.3V rail hole" />
+          <circle cx="896" cy="167" r="5" fill="#f97316" stroke="#ffffff" stroke-width="1.5" />
+        </g>
+        <g class="circuit-group" data-groups="rails,light,ultrasonic,mic">
+          <path class="wire" stroke="#f97316" stroke-width="3.6" d="M 810 167 L 810 314"
+            data-info="[F-M Jumper 4/4 on + Rail] ESP32-S3 3V3 -> Breadboard (+) 3.3V rail (powers the entire + strip!)" />
+          <circle cx="810" cy="167" r="5.5" fill="#ea580c" stroke="#ffffff" stroke-width="1.5" />
+        </g>
+
+        <!-- Common GND (-) Rail Jumpers (5 total) -->
+        <g class="circuit-group" data-groups="rails,light">
+          <path class="wire" stroke="#334155" stroke-width="3.2" d="M 132 120 L 132 185"
+            data-info="[F-M Jumper 1/5 on - Rail] BH1750 GND -> Breadboard (-) GND rail hole" />
+          <circle cx="132" cy="185" r="5" fill="#1e293b" stroke="#ffffff" stroke-width="1.5" />
+        </g>
+        <g class="circuit-group" data-groups="rails,ultrasonic">
+          <path class="wire" stroke="#334155" stroke-width="3.2" d="M 620 120 L 620 185"
+            data-info="[F-M Jumper 2/5 on - Rail] HC-SR04 Gnd -> Breadboard (-) GND rail hole" />
+          <circle cx="620" cy="185" r="5" fill="#1e293b" stroke="#ffffff" stroke-width="1.5" />
+        </g>
+        <g class="circuit-group" data-groups="rails,mic">
+          <path class="wire" stroke="#334155" stroke-width="3.2" d="M 960 120 L 960 185"
+            data-info="[F-M Jumper 3/5 on - Rail] Microphone G -> Breadboard (-) GND rail hole" />
+          <circle cx="960" cy="185" r="5" fill="#1e293b" stroke="#ffffff" stroke-width="1.5" />
+        </g>
+        <g class="circuit-group" data-groups="rails,pir">
+          <path class="wire" stroke="#334155" stroke-width="3.2" d="M 150 488 L 150 468 L 72 468 L 72 185"
+            data-info="[F-M Jumper 4/5 on - Rail] PIR GND -> Breadboard (-) GND rail hole (shared 0V reference)" />
+          <circle cx="72" cy="185" r="5" fill="#1e293b" stroke="#ffffff" stroke-width="1.5" />
+        </g>
+        <g class="circuit-group" data-groups="rails,light,ultrasonic,mic,pir">
+          <path class="wire" stroke="#334155" stroke-width="3.5" d="M 266 185 L 266 314"
+            data-info="[F-M Jumper 5/5 on - Rail] ESP32-S3 GND -> Breadboard (-) GND rail (grounds all 4 sensors!)" />
+          <circle cx="266" cy="185" r="5.5" fill="#1e293b" stroke="#ffffff" stroke-width="1.5" />
+        </g>
+
+        <!-- ==================== WIRES: DIRECT 1-TO-1 JUMPERS (8 F-F JUMPERS) ==================== -->
+        <!-- PIR 5V Direct (BYPASSES Breadboard!) -->
+        <g class="circuit-group" data-groups="direct,pir">
+          <path class="wire" stroke="#dc2626" stroke-width="3.6"
+            d="M 230 488 L 230 468 L 194 468 L 194 298 L 312 298 L 312 314"
+            data-info="[Direct F-F Wire 1/8] ESP32-S3 5V -> PIR VCC ONLY! Completely bypasses the breadboard 3.3V rail." />
+          <rect x="82" y="366" width="106" height="44" rx="5" fill="#dc2626" />
+          <text x="135" y="382" text-anchor="middle" font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, monospace" fill="#ffffff">5V DIRECT</text>
+          <text x="135" y="394" text-anchor="middle" font-size="9" font-family="ui-monospace, SFMono-Regular, monospace" fill="#fee2e2">PIR VCC only</text>
+          <text x="135" y="405" text-anchor="middle" font-size="8.5" font-family="ui-monospace, SFMono-Regular, monospace" fill="#fecaca">(NOT on + rail)</text>
+        </g>
+
+        <!-- BH1750 I2C Direct Wires -->
+        <g class="circuit-group" data-groups="direct,light">
+          <path class="wire" stroke="#16a34a" stroke-width="2.8"
+            d="M 178 120 L 178 260 L 398 260 L 398 314"
+            data-info="[Direct F-F Wire 2/8] BH1750 SCL -> ESP32-S3 GPIO 9 (passes over breadboard, 1-to-1)" />
+          <path class="wire" stroke="#10b981" stroke-width="2.8"
+            d="M 224 120 L 224 274 L 458 274 L 458 314"
+            data-info="[Direct F-F Wire 3/8] BH1750 SDA -> ESP32-S3 GPIO 8 (passes over breadboard, 1-to-1)" />
+        </g>
+
+        <!-- HC-SR04 Direct Signal Wires -->
+        <g class="circuit-group" data-groups="direct,ultrasonic">
+          <path class="wire" stroke="#2563eb" stroke-width="2.8"
+            d="M 500 120 L 500 260 L 644 260 L 644 314"
+            data-info="[Direct F-F Wire 4/8] HC-SR04 Trig -> ESP32-S3 GPIO 5 (1-to-1 direct jumper)" />
+          <path class="wire" stroke="#0891b2" stroke-width="2.8"
+            d="M 560 120 L 560 274 L 584 274 L 584 314"
+            data-info="[Direct F-F Wire 5/8] HC-SR04 Echo -> ESP32-S3 GPIO 6 (1-to-1 · safe because Vcc is on 3.3V rail)" />
+        </g>
+
+        <!-- Microphone Direct Signal Wires -->
+        <g class="circuit-group" data-groups="direct,mic">
+          <path class="wire" stroke="#9333ea" stroke-width="2.8"
+            d="M 832 120 L 832 288 L 524 288 L 524 314"
+            data-info="[Direct F-F Wire 6/8] Microphone DO -> ESP32-S3 GPIO 7 (1-to-1 direct jumper)" />
+          <path class="wire" stroke="#db2777" stroke-width="2.8"
+            d="M 1024 120 L 1024 464 L 760 464 L 760 440"
+            data-info="[Direct F-F Wire 7/8] Microphone AO -> ESP32-S3 GPIO 1 (ADC1_CH0 · Wi-Fi safe!)" />
+        </g>
+
+        <!-- PIR OUT Direct Signal Wire -->
+        <g class="circuit-group" data-groups="direct,pir">
+          <path class="wire" stroke="#d97706" stroke-width="2.8"
+            d="M 310 488 L 310 474 L 932 474 L 932 298 L 714 298 L 714 314"
+            data-info="[Direct F-F Wire 8/8] PIR OUT -> ESP32-S3 GPIO 4 (Hardware Interrupt CHANGE · 3.3V output)" />
+        </g>
+
+        <!-- ==================== MODULE 1: GY-302 BH1750 ==================== -->
+        <g class="circuit-group" data-groups="light">
+          <rect x="44" y="12" width="250" height="108" rx="8" fill="#164e87" stroke="#38bdf8" stroke-width="1.5" />
+          <rect x="149" y="54" width="40" height="20" rx="3" fill="#0f172a" stroke="#94a3b8" stroke-width="1" />
+          <rect x="157" y="59" width="24" height="10" rx="1.5" fill="#38bdf8" fill-opacity="0.55" />
+          <text x="169" y="31" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f8fafc">GY-302 · BH1750 (I²C)</text>
+          <text x="169" y="46" text-anchor="middle" font-size="10" fill="#bae6fd">Addr 0x23 (ADDR floating)</text>
+          <g font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, monospace" text-anchor="middle">
+            <rect x="68" y="94" width="36" height="20" rx="3" fill="#0f172a" /><text x="86" y="108" fill="#fdba74">VCC</text>
+            <rect x="114" y="94" width="36" height="20" rx="3" fill="#0f172a" /><text x="132" y="108" fill="#cbd5e1">GND</text>
+            <rect x="160" y="94" width="36" height="20" rx="3" fill="#0f172a" /><text x="178" y="108" fill="#86efac">SCL</text>
+            <rect x="206" y="94" width="36" height="20" rx="3" fill="#0f172a" /><text x="224" y="108" fill="#6ee7b7">SDA</text>
+            <rect x="250" y="94" width="36" height="20" rx="3" fill="#0f172a" opacity="0.55" /><text x="268" y="108" fill="#94a3b8">NC</text>
+          </g>
+          <circle cx="86" cy="120" r="4" fill="#f97316" />
+          <circle cx="132" cy="120" r="4" fill="#334155" />
+          <circle cx="178" cy="120" r="4" fill="#16a34a" />
+          <circle cx="224" cy="120" r="4" fill="#10b981" />
+        </g>
+
+        <!-- ==================== MODULE 2: HC-SR04 ULTRASONIC ==================== -->
+        <g class="circuit-group" data-groups="ultrasonic">
+          <rect x="344" y="12" width="372" height="108" rx="8" fill="#164e87" stroke="#60a5fa" stroke-width="1.5" />
+          <circle cx="400" cy="54" r="26" fill="#cbd5e1" stroke="#475569" stroke-width="2" />
+          <circle cx="400" cy="54" r="19" fill="#1e293b" />
+          <text x="400" y="58" text-anchor="middle" font-size="11.5" font-weight="700" fill="#94a3b8">T</text>
+          <circle cx="660" cy="54" r="26" fill="#cbd5e1" stroke="#475569" stroke-width="2" />
+          <circle cx="660" cy="54" r="19" fill="#1e293b" />
+          <text x="660" y="58" text-anchor="middle" font-size="11.5" font-weight="700" fill="#94a3b8">R</text>
+          <text x="530" y="31" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f8fafc">HC-SR04 (RCWL-9603D)</text>
+          <text x="530" y="47" text-anchor="middle" font-size="10" fill="#bfdbfe">M1=0, M2=0 · GPIO Mode</text>
+          <text x="530" y="63" text-anchor="middle" font-size="10" fill="#86efac">3.3V Rail -> No Voltage Divider</text>
+          <g font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, monospace" text-anchor="middle">
+            <rect x="420" y="94" width="40" height="20" rx="3" fill="#0f172a" /><text x="440" y="108" fill="#fdba74">Vcc</text>
+            <rect x="480" y="94" width="40" height="20" rx="3" fill="#0f172a" /><text x="500" y="108" fill="#93c5fd">Trig</text>
+            <rect x="540" y="94" width="40" height="20" rx="3" fill="#0f172a" /><text x="560" y="108" fill="#67e8f9">Echo</text>
+            <rect x="600" y="94" width="40" height="20" rx="3" fill="#0f172a" /><text x="620" y="108" fill="#cbd5e1">Gnd</text>
+          </g>
+          <circle cx="440" cy="120" r="4" fill="#f97316" />
+          <circle cx="500" cy="120" r="4" fill="#2563eb" />
+          <circle cx="560" cy="120" r="4" fill="#0891b2" />
+          <circle cx="620" cy="120" r="4" fill="#334155" />
+        </g>
+
+        <!-- ==================== MODULE 3: MICROPHONE KY-037/038 ==================== -->
+        <g class="circuit-group" data-groups="mic">
+          <rect x="766" y="12" width="310" height="108" rx="8" fill="#991b1b" stroke="#f87171" stroke-width="1.5" />
+          <circle cx="804" cy="52" r="18" fill="#cbd5e1" stroke="#475569" stroke-width="2" />
+          <circle cx="804" cy="52" r="11" fill="#334155" />
+          <rect x="1026" y="30" width="30" height="34" rx="3" fill="#2563eb" stroke="#93c5fd" stroke-width="1.2" />
+          <circle cx="1041" cy="42" r="4.5" fill="#facc15" />
+          <text x="920" y="33" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f8fafc">Microphone (KY-037 / 038)</text>
+          <text x="920" y="49" text-anchor="middle" font-size="10" fill="#fecaca">LM393 Comparator · 3.3V Rail</text>
+          <text x="920" y="65" text-anchor="middle" font-size="10" fill="#fbcfe8">AO -> GPIO 1 (ADC1_CH0)</text>
+          <g font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, monospace" text-anchor="middle">
+            <rect x="812" y="94" width="40" height="20" rx="3" fill="#0f172a" /><text x="832" y="108" fill="#d8b4fe">DO</text>
+            <rect x="870" y="94" width="52" height="20" rx="3" fill="#0f172a" /><text x="896" y="108" fill="#fdba74">+ (3V3)</text>
+            <rect x="940" y="94" width="40" height="20" rx="3" fill="#0f172a" /><text x="960" y="108" fill="#cbd5e1">G</text>
+            <rect x="1004" y="94" width="40" height="20" rx="3" fill="#0f172a" /><text x="1024" y="108" fill="#f9a8d4">AO</text>
+          </g>
+          <circle cx="832" cy="120" r="4" fill="#9333ea" />
+          <circle cx="896" cy="120" r="4" fill="#f97316" />
+          <circle cx="960" cy="120" r="4" fill="#334155" />
+          <circle cx="1024" cy="120" r="4" fill="#db2777" />
+        </g>
+
+        <!-- ==================== ESP32-S3 N16R8 BOARD ==================== -->
+        <g id="esp32Board">
+          <rect x="862" y="338" width="32" height="78" rx="4" fill="#111827" stroke="#475569" stroke-width="1.2" />
+          <path d="M 870 350 L 886 350 L 886 364 L 874 364 L 874 378 L 886 378 L 886 392 L 874 392 L 874 406 L 886 406"
+            fill="none" stroke="#eab308" stroke-width="2" />
+          <rect x="214" y="332" width="28" height="30" rx="4" fill="#94a3b8" stroke="#475569" stroke-width="1.2" />
+          <text x="228" y="351" text-anchor="middle" font-size="8.5" font-weight="700" fill="#0f172a">USB</text>
+          <rect x="214" y="392" width="28" height="30" rx="4" fill="#94a3b8" stroke="#475569" stroke-width="1.2" />
+          <text x="228" y="411" text-anchor="middle" font-size="8.5" font-weight="700" fill="#0f172a">UART</text>
+
+          <rect x="234" y="314" width="628" height="126" rx="8" fill="#181f29" stroke="#64748b" stroke-width="1.8" />
+          <rect x="706" y="346" width="140" height="60" rx="4" fill="#cbd5e1" stroke="#64748b" stroke-width="1.2" />
+          <text x="776" y="372" text-anchor="middle" font-size="11.5" font-weight="800" font-family="ui-monospace, SFMono-Regular, monospace" fill="#0f172a">ESP32-S3-N16R8</text>
+          <text x="776" y="388" text-anchor="middle" font-size="9.5" font-family="ui-monospace, SFMono-Regular, monospace" fill="#334155">Sits on desk beside BB</text>
+
+          <text x="480" y="368" text-anchor="middle" font-size="14.5" font-weight="800" fill="#f8fafc">ESP32-S3 N16R8 Sensor Station</text>
+          <text x="480" y="387" text-anchor="middle" font-size="10.5" fill="#94a3b8">Only 1 jumper from 3V3 &amp; 1 jumper from GND go to the breadboard rails</text>
+
+          <!-- Top Header Row -->
+          <g font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, monospace" text-anchor="middle">
+            <rect x="248" y="318" width="36" height="20" rx="3" fill="#334155" /><text x="266" y="332" fill="#e2e8f0">GND</text>
+            <rect x="294" y="318" width="36" height="20" rx="3" fill="#991b1b" /><text x="312" y="332" fill="#fecaca">5V</text>
+            <text x="355" y="332" font-size="9" fill="#64748b">14..10</text>
+            <rect x="380" y="318" width="36" height="20" rx="3" fill="#14532d" /><text x="398" y="332" fill="#86efac">IO9</text>
+            <text x="428" y="332" font-size="8.5" fill="#64748b">46,3</text>
+            <rect x="440" y="318" width="36" height="20" rx="3" fill="#064e3b" /><text x="458" y="332" fill="#6ee7b7">IO8</text>
+            <text x="491" y="332" font-size="8.5" fill="#64748b">18..15</text>
+            <rect x="506" y="318" width="36" height="20" rx="3" fill="#581c87" /><text x="524" y="332" fill="#e9d5ff">IO7</text>
+            <rect x="566" y="318" width="36" height="20" rx="3" fill="#164e63" /><text x="584" y="332" fill="#a5f3fc">IO6</text>
+            <rect x="626" y="318" width="36" height="20" rx="3" fill="#1e3a8a" /><text x="644" y="332" fill="#bfdbfe">IO5</text>
+            <rect x="696" y="318" width="36" height="20" rx="3" fill="#78350f" /><text x="714" y="332" fill="#fde68a">IO4</text>
+            <text x="762" y="332" font-size="9" fill="#64748b">RST</text>
+            <rect x="792" y="318" width="36" height="20" rx="3" fill="#9a3412" /><text x="810" y="332" fill="#fed7aa">3V3</text>
+          </g>
+          <circle cx="266" cy="314" r="4" fill="#334155" />
+          <circle cx="312" cy="314" r="4" fill="#dc2626" />
+          <circle cx="398" cy="314" r="4" fill="#16a34a" />
+          <circle cx="458" cy="314" r="4" fill="#10b981" />
+          <circle cx="524" cy="314" r="4" fill="#9333ea" />
+          <circle cx="584" cy="314" r="4" fill="#0891b2" />
+          <circle cx="644" cy="314" r="4" fill="#2563eb" />
+          <circle cx="714" cy="314" r="4" fill="#d97706" />
+          <circle cx="810" cy="314" r="4" fill="#f97316" />
+
+          <!-- Bottom Header Row -->
+          <g font-size="10.5" font-weight="700" font-family="ui-monospace, SFMono-Regular, monospace" text-anchor="middle">
+            <rect x="248" y="416" width="36" height="20" rx="3" fill="#334155" /><text x="266" y="430" fill="#e2e8f0">GND</text>
+            <rect x="378" y="416" width="234" height="20" rx="3" fill="#451a03" stroke="#b45309" stroke-width="1" />
+            <text x="495" y="430" font-size="10" fill="#fcd34d">IO35-37 OPI PSRAM · DO NOT USE</text>
+            <rect x="716" y="416" width="88" height="20" rx="3" fill="#831843" /><text x="760" y="430" fill="#fbcfe8">IO1 (ADC1)</text>
+            <rect x="814" y="416" width="36" height="20" rx="3" fill="#334155" /><text x="832" y="430" fill="#e2e8f0">GND</text>
+          </g>
+          <circle cx="760" cy="440" r="4" fill="#db2777" />
+        </g>
+
+        <!-- ==================== MODULE 4: PIR HC-SR501 ==================== -->
+        <g class="circuit-group" data-groups="pir">
+          <rect x="44" y="488" width="332" height="100" rx="8" fill="#166534" stroke="#4ade80" stroke-width="1.5" />
+          <circle cx="96" cy="542" r="32" fill="#f1f5f9" stroke="#94a3b8" stroke-width="2" />
+          <circle cx="96" cy="542" r="19" fill="none" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 3" />
+          <text x="252" y="534" text-anchor="middle" font-size="12.5" font-weight="700" fill="#f8fafc">PIR Sensor (HC-SR501)</text>
+          <text x="252" y="551" text-anchor="middle" font-size="10" fill="#dcfce7">GND -> Breadboard (-) Rail</text>
+          <text x="252" y="566" text-anchor="middle" font-size="10" fill="#fde68a">VCC -> ESP32 5V direct · OUT -> IO4</text>
+          <g font-size="10" font-weight="700" font-family="ui-monospace, SFMono-Regular, monospace" text-anchor="middle">
+            <rect x="130" y="492" width="40" height="20" rx="3" fill="#0f172a" /><text x="150" y="506" fill="#cbd5e1">GND</text>
+            <rect x="206" y="492" width="48" height="20" rx="3" fill="#7f1d1d" /><text x="230" y="506" fill="#fecaca">VCC 5V</text>
+            <rect x="290" y="492" width="40" height="20" rx="3" fill="#78350f" /><text x="310" y="506" fill="#fde68a">OUT</text>
+          </g>
+          <circle cx="150" cy="488" r="4" fill="#334155" />
+          <circle cx="230" cy="488" r="4" fill="#dc2626" />
+          <circle cx="310" cy="488" r="4" fill="#d97706" />
+        </g>
+
+        <!-- ==================== BOTTOM-RIGHT: JUMPER COUNT & HALF-RAIL GUIDE ==================== -->
+        <g id="legendCard">
+          <rect x="412" y="488" width="664" height="100" rx="8" fill="#1e293b" stroke="#475569" stroke-width="1.2" />
+          <text x="430" y="510" font-size="12" font-weight="700" fill="#f8fafc">Desk Wiring Checklist — How to Wire With 1 Breadboard (Unplug USB-C First!)</text>
+          <g font-size="10.8" font-family="ui-monospace, SFMono-Regular, monospace">
+            <circle cx="436" cy="530" r="4.5" fill="#f97316" />
+            <text x="448" y="534" fill="#fed7aa">4 × F-M into (+) 3.3V rail: ESP32 3V3 + HC-SR04 Vcc + Mic + + BH1750 VCC</text>
+
+            <circle cx="436" cy="550" r="4.5" fill="#3b82f6" />
+            <text x="448" y="554" fill="#bfdbfe">5 × F-M into (-) GND rail:  ESP32 GND + PIR + HC-SR04 + Mic + BH1750</text>
+
+            <circle cx="436" cy="570" r="4.5" fill="#10b981" />
+            <text x="448" y="574" fill="#d1fae5">8 × F-F direct 1-to-1:      5V->PIR, IO4->OUT, IO5/6->Trig/Echo, IO1/7->AO/DO, IO8/9->SDA/SCL</text>
+          </g>
+        </g>
+      </svg>
+    </div>
+  </div>
+
+  <script>
+    const buttons = document.querySelectorAll('#filters .filter-btn');
+    const groups = document.querySelectorAll('.circuit-group');
+    const inspector = document.getElementById('inspector');
+    const defaultHint = inspector.textContent.trim();
+
+    buttons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        buttons.forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        const target = btn.dataset.filter;
+        groups.forEach((g) => {
+          const list = (g.dataset.groups || '').split(',');
+          if (target === 'all' || list.includes(target)) {
+            g.classList.remove('dimmed');
+          } else {
+            g.classList.add('dimmed');
+          }
+        });
+      });
+    });
+
+    document.querySelectorAll('.wire').forEach((wire) => {
+      wire.addEventListener('mouseenter', () => {
+        inspector.textContent = wire.dataset.info || defaultHint;
+      });
+      wire.addEventListener('mouseleave', () => {
+        inspector.textContent = defaultHint;
+      });
+    });
+
+    function getCleanSvgString() {
+      const svg = document.getElementById('circuitSvg').cloneNode(true);
+      svg.querySelectorAll('.dimmed').forEach((el) => el.classList.remove('dimmed'));
+      svg.setAttribute('width', '2240');
+      svg.setAttribute('height', '1200');
+      const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      bg.setAttribute('x', '0');
+      bg.setAttribute('y', '0');
+      bg.setAttribute('width', '1120');
+      bg.setAttribute('height', '600');
+      bg.setAttribute('fill', '#0f172a');
+      svg.insertBefore(bg, svg.firstChild);
+      return new XMLSerializer().serializeToString(svg);
+    }
+
+    document.getElementById('exportSvg').addEventListener('click', () => {
+      const blob = new Blob([getCleanSvgString()], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'tillyes_lesson5_breadboard_circuit.svg';
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    document.getElementById('exportPng').addEventListener('click', () => {
+      const svgStr = getCleanSvgString();
+      const img = new Image();
+      const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 2240;
+        canvas.height = 1200;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(url);
+        const pngUrl = canvas.toDataURL('image/png');
+        const a = document.createElement('a');
+        a.href = pngUrl;
+        a.download = 'tillyes_lesson5_breadboard_circuit.png';
+        a.click();
+      };
+      img.src = url;
+    });
+  </script>
+</body>
+</html>

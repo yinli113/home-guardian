@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>TillYes Home Guardian — Live Wi-Fi CSI Explorer (52 OFDM Subcarriers)</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+
+      --bg-light: #f8fafc;
+      --bg-dark: #090e1a;
+      --card-light: #ffffff;
+      --card-dark: #111827;
+      --border-light: #cbd5e1;
+      --border-dark: #334155;
+      --subtle-light: #e2e8f0;
+      --subtle-dark: #1f2937;
+      --fg-light: #0f172a;
+      --fg-dark: #f1f5f9;
+      --muted-light: #475569;
+      --muted-dark: #94a3b8;
+      --accent-light: #0284c7;
+      --accent-dark: #38bdf8;
+
+      --bg: var(--bg-light);
+      --card: var(--card-light);
+      --border: var(--border-light);
+      --subtle: var(--subtle-light);
+      --fg: var(--fg-light);
+      --muted: var(--muted-light);
+      --accent: var(--accent-light);
+
+      @media (prefers-color-scheme: dark) {
+        --bg: var(--bg-dark);
+        --card: var(--card-dark);
+        --border: var(--border-dark);
+        --subtle: var(--subtle-dark);
+        --fg: var(--fg-dark);
+        --muted: var(--muted-dark);
+        --accent: var(--accent-dark);
+      }
+
+      @supports (color: light-dark(white, black)) {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --card: light-dark(var(--card-light), var(--card-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --subtle: light-dark(var(--subtle-light), var(--subtle-dark));
+        --fg: light-dark(var(--fg-light), var(--fg-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --accent: light-dark(var(--accent-light), var(--accent-dark));
+      }
+
+      accent-color: var(--accent);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.4;
+    }
+    .wrap { max-width: 1200px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .muted { color: var(--muted); font-size: 0.78rem; }
+    h1 { margin: 0; font-size: 1rem; font-weight: 700; }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      font-size: 0.72rem;
+      font-weight: 700;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 999px; display: inline-block; background: #94a3b8; }
+    .dot-cyan { background: #06b6d4; }
+    .dot-green { background: #10b981; }
+    .dot-amber { background: #f59e0b; }
+    .dot-violet { background: #8b5cf6; }
+
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--fg);
+      padding: 6px 10px;
+      border-radius: 6px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn-active {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 10px;
+    }
+    .kpi-val { font-size: 1.5rem; font-weight: 800; margin: 4px 0; font-variant-numeric: tabular-nums; }
+    .bar-bg { height: 6px; width: 100%; border-radius: 999px; background: var(--subtle); overflow: hidden; margin-bottom: 4px; }
+    .bar-fill { height: 100%; width: 0%; transition: width 80ms linear; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+      gap: 12px;
+    }
+    canvas { width: 100%; display: block; border-radius: 6px; }
+    .tip {
+      font-size: 0.78rem;
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- Header -->
+    <header class="card row">
+      <div>
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+          <h1>TillYes Home Guardian — Live Wi-Fi CSI Explorer (52 OFDM Subcarriers)</h1>
+          <span id="connBadge" class="pill mono"><span class="dot"></span>CONNECTING</span>
+          <span id="calBadge" class="pill mono">BASELINE: CALIBRATING...</span>
+        </div>
+        <div id="metaLine" class="muted mono" style="margin-top:4px;">
+          ESP32-S3 LLTF CSI · 52 subcarriers (-26..+26) · AGC-normalized · Waiting for frames...
+        </div>
+      </div>
+      <div style="display:flex; flex-wrap:wrap; gap:6px;">
+        <button id="btnPause" class="btn">Pause</button>
+        <button id="btnRecal" class="btn">Recalibrate Quiet Baseline</button>
+        <button id="btnExport" class="btn">Export JSONL</button>
+      </div>
+    </header>
+
+    <!-- How to test tip -->
+    <div class="tip">
+      <strong>Try this experiment:</strong> Stay still for 2 seconds (or click <em>Recalibrate Quiet Baseline</em>), then
+      slowly wave your <strong>hand</strong> 15–50 cm in front of the ESP32-S3 antenna (or nod/lean your head between the
+      ESP32-S3 and your router). Compare the cyan <strong>CSI Ripple Energy</strong> against the purple <strong>RSSI (dBm)</strong>!
+    </div>
+
+    <!-- 4 Live KPI Cards -->
+    <section class="grid-4">
+      <div class="card">
+        <div class="row"><strong style="font-size:0.8rem;">CSI Motion Energy</strong><span class="muted mono">52 subcarriers</span></div>
+        <div id="kpiMotion" class="kpi-val mono">--</div>
+        <div class="bar-bg"><div id="barMotion" class="bar-fill" style="background:#06b6d4;"></div></div>
+        <div id="subMotion" class="muted mono">RMS deviation from quiet baseline</div>
+      </div>
+
+      <div class="card">
+        <div class="row"><strong style="font-size:0.8rem;">Coarse Wi-Fi RSSI</strong><span class="muted mono">1 averaged value</span></div>
+        <div id="kpiRssi" class="kpi-val mono">--</div>
+        <div class="bar-bg"><div id="barRssi" class="bar-fill" style="background:#8b5cf6;"></div></div>
+        <div id="subRssi" class="muted mono">Notice how flat RSSI stays during hand waves</div>
+      </div>
+
+      <div class="card">
+        <div class="row"><strong style="font-size:0.8rem;">PIR Reference</strong><span class="muted mono">GPIO 4</span></div>
+        <div id="kpiPir" class="kpi-val mono">--</div>
+        <div class="bar-bg"><div id="barPir" class="bar-fill" style="background:#f59e0b;"></div></div>
+        <div class="muted mono">Side-by-side infrared ground reference</div>
+      </div>
+
+      <div class="card">
+        <div class="row"><strong style="font-size:0.8rem;">CSI Frame Rate</strong><span id="kpiChan" class="muted mono">Ch --</span></div>
+        <div id="kpiFps" class="kpi-val mono">-- Hz</div>
+        <div class="bar-bg"><div id="barFps" class="bar-fill" style="background:#10b981;"></div></div>
+        <div id="subFps" class="muted mono">30 Hz UDP probe → ~20 Hz Serial stream</div>
+      </div>
+    </section>
+
+    <!-- Spectrum + Waterfall Side by Side -->
+    <section class="grid-2">
+      <div class="card">
+        <div class="row" style="margin-bottom:8px; font-size:0.8rem;">
+          <strong>Live 52-Subcarrier Spectrum (AGC-Normalized)</strong>
+          <span class="muted mono">Cyan = live · Dashed = quiet baseline</span>
+        </div>
+        <canvas id="specCanvas" style="height:230px;"></canvas>
+      </div>
+
+      <div class="card">
+        <div class="row" style="margin-bottom:8px; font-size:0.8rem;">
+          <strong>CSI Ripple Waterfall (Time × 52 Subcarriers)</strong>
+          <span class="muted mono">Bright vertical bands = RF multipath motion</span>
+        </div>
+        <canvas id="heatCanvas" style="height:230px;"></canvas>
+      </div>
+    </section>
+
+    <!-- CSI Motion Energy vs RSSI vs PIR Timeline -->
+    <section class="card">
+      <div class="row" style="margin-bottom:8px; font-size:0.8rem;">
+        <strong>Real-Time Proof: CSI Ripple Energy vs. Coarse RSSI vs. PIR (Last ~10 Seconds)</strong>
+        <div class="mono muted" style="display:flex; gap:12px;">
+          <span><span class="dot dot-cyan"></span> CSI Motion Energy</span>
+          <span><span class="dot dot-violet"></span> RSSI (dBm, zoomed ±8 dB)</span>
+          <span><span class="dot dot-amber"></span> PIR Active</span>
+        </div>
+      </div>
+      <canvas id="cmpCanvas" style="height:210px;"></canvas>
+    </section>
+  </div>
+
+  <script>
+    const N_SC = 52;
+    const MAX_HIST = 180; // ~9-10 seconds at 20 Hz
+    const CAL_FRAMES = 25;
+
+    const state = {
+      paused: false,
+      calibrating: true,
+      calBuffer: [],
+      baseline: null,
+      prevAmp: null,
+      latestAmp: null,
+      waterfall: [], // array of Float32Array(52) of |amp - baseline|
+      series: [],    // { motion, delta, rssi, pir }
+      records: [],
+      frameTimes: [],
+      rssiAnchor: null,
+    };
+
+    const $ = (id) => document.getElementById(id);
+    const darkMq = window.matchMedia('(prefers-color-scheme: dark)');
+
+    function startCalibration() {
+      state.calibrating = true;
+      state.calBuffer = [];
+      state.baseline = null;
+      $('calBadge').textContent = `BASELINE: CALIBRATING (0/${CAL_FRAMES})`;
+    }
+
+    function heatColor(dev) {
+      // dev in normalized amplitude units (0 = quiet, 20+ = strong ripple)
+      const t = Math.max(0, Math.min(1, dev / 22));
+      if (t < 0.25) {
+        const u = t / 0.25;
+        return `rgb(${Math.round(10 + 4 * u)}, ${Math.round(18 + 65 * u)}, ${Math.round(42 + 95 * u)})`;
+      } else if (t < 0.55) {
+        const u = (t - 0.25) / 0.30;
+        return `rgb(${Math.round(14 + 230 * u)}, ${Math.round(83 + 115 * u)}, ${Math.round(137 - 105 * u)})`;
+      } else {
+        const u = (t - 0.55) / 0.45;
+        return `rgb(${Math.round(244 + 11 * u)}, ${Math.round(198 - 130 * u)}, ${Math.round(32 + 165 * u)})`;
+      }
+    }
+
+    function handleFrame(pkt) {
+      if (!pkt || pkt.msg_type !== 'csi' || !Array.isArray(pkt.amp) || pkt.amp.length !== N_SC) return;
+
+      const now = performance.now();
+      state.frameTimes.push(now);
+      while (state.frameTimes.length > 0 && now - state.frameTimes[0] > 1000) {
+        state.frameTimes.shift();
+      }
+      const fps = state.frameTimes.length;
+      $('kpiFps').textContent = `${fps} Hz`;
+      $('barFps').style.width = `${Math.min(100, (fps / 25) * 100)}%`;
+      $('kpiChan').textContent = `Ch ${pkt.ch ?? '--'}`;
+      $('metaLine').textContent =
+        `IP: ${pkt.ip || '--'} · Ch ${pkt.ch ?? '--'} · Noise Floor: ${pkt.nf ?? '--'} dBm · ` +
+        `Matched router frames: ${pkt.rx_ok ?? 0} · First-word-invalid: ${pkt.fwi ? 'yes (handled)' : 'no'}`;
+
+      if (state.paused) return;
+
+      state.records.push(pkt);
+      if (state.records.length > 2000) state.records.shift();
+
+      const amp = pkt.amp;
+      state.latestAmp = amp;
+
+      // Baseline calibration (first 25 frames while still)
+      if (state.calibrating) {
+        state.calBuffer.push(amp);
+        $('calBadge').textContent = `BASELINE: CALIBRATING (${state.calBuffer.length}/${CAL_FRAMES})`;
+        if (state.calBuffer.length >= CAL_FRAMES) {
+          const base = new Float32Array(N_SC);
+          for (let i = 0; i < N_SC; i++) {
+            let s = 0;
+            for (const row of state.calBuffer) s += row[i];
+            base[i] = s / state.calBuffer.length;
+          }
+          state.baseline = base;
+          state.calibrating = false;
+          state.rssiAnchor = pkt.rssi;
+          $('calBadge').textContent = 'BASELINE: LOCKED (QUIET ROOM)';
+        }
+      }
+
+      // Compute per-subcarrier deviation from quiet baseline + frame-to-frame temporal ripple
+      const devArr = new Float32Array(N_SC);
+      let sumSqBase = 0;
+      let sumSqDiff = 0;
+      for (let i = 0; i < N_SC; i++) {
+        const b = state.baseline ? state.baseline[i] : amp[i];
+        const d = Math.abs(amp[i] - b);
+        devArr[i] = d;
+        sumSqBase += d * d;
+        if (state.prevAmp) {
+          const dt = amp[i] - state.prevAmp[i];
+          sumSqDiff += dt * dt;
+        }
+      }
+      state.prevAmp = amp;
+
+      const rmsBase = Math.sqrt(sumSqBase / N_SC);
+      const rmsDiff = Math.sqrt(sumSqDiff / N_SC);
+      // Combined CSI ripple score (static body shift + instantaneous motion)
+      const motionScore = 0.65 * rmsBase + 0.35 * rmsDiff;
+
+      state.waterfall.push(devArr);
+      if (state.waterfall.length > MAX_HIST) state.waterfall.shift();
+
+      if (state.rssiAnchor === null && typeof pkt.rssi === 'number') {
+        state.rssiAnchor = pkt.rssi;
+      }
+
+      state.series.push({
+        motion: motionScore,
+        rssi: pkt.rssi,
+        pir: Boolean(pkt.pir),
+      });
+      if (state.series.length > MAX_HIST) state.series.shift();
+
+      // KPI updates
+      $('kpiMotion').textContent = motionScore.toFixed(1);
+      $('barMotion').style.width = `${Math.min(100, (motionScore / 20) * 100)}%`;
+      $('subMotion').textContent = `static Δ=${rmsBase.toFixed(1)} · instant Δ=${rmsDiff.toFixed(1)}`;
+
+      $('kpiRssi').textContent = `${pkt.rssi} dBm`;
+      const rssiPct = Math.max(0, Math.min(100, ((pkt.rssi + 90) / 65) * 100));
+      $('barRssi').style.width = `${rssiPct}%`;
+      const rssiDelta = state.rssiAnchor !== null ? pkt.rssi - state.rssiAnchor : 0;
+      $('subRssi').textContent = `vs baseline (${state.rssiAnchor ?? '--'} dBm): ${rssiDelta >= 0 ? '+' : ''}${rssiDelta} dB`;
+
+      $('kpiPir').textContent = pkt.pir ? 'MOTION' : 'CLEAR';
+      $('barPir').style.width = pkt.pir ? '100%' : '0%';
+
+      drawAll();
+    }
+
+    function prepCanvas(canvas, cssHeight) {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      const w = Math.max(260, rect.width);
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(cssHeight * dpr);
+      const ctx = canvas.getContext('2d');
+      ctx.scale(dpr, dpr);
+      return { ctx, w, h: cssHeight };
+    }
+
+    function drawSpectrum() {
+      const { ctx, w, h } = prepCanvas($('specCanvas'), 230);
+      const isDark = darkMq.matches;
+      const pad = { l: 34, r: 10, t: 12, b: 24 };
+      const cw = w - pad.l - pad.r;
+      const ch = h - pad.t - pad.b;
+
+      ctx.fillStyle = isDark ? '#090e1a' : '#f8fafc';
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.strokeStyle = isDark ? '#1e293b' : '#e2e8f0';
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= 4; i++) {
+        const y = pad.t + (ch / 4) * i;
+        ctx.beginPath();
+        ctx.moveTo(pad.l, y);
+        ctx.lineTo(w - pad.r, y);
+        ctx.stroke();
+      }
+
+      const maxY = 180;
+      const xFor = (i) => pad.l + (i / (N_SC - 1)) * cw;
+      const yFor = (v) => pad.t + ch * (1 - Math.max(0, Math.min(1, v / maxY)));
+
+      // Axis labels
+      ctx.fillStyle = isDark ? '#94a3b8' : '#475569';
+      ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.textAlign = 'right';
+      ctx.fillText('180', pad.l - 4, pad.t + 8);
+      ctx.fillText('100', pad.l - 4, yFor(100) + 3);
+      ctx.fillText('0', pad.l - 4, pad.t + ch);
+      ctx.textAlign = 'center';
+      ctx.fillText('-26', xFor(0), h - 6);
+      ctx.fillText('DC', xFor(25.5), h - 6);
+      ctx.fillText('+26', xFor(51), h - 6);
+
+      if (!state.latestAmp) return;
+
+      // Baseline curve (dashed)
+      if (state.baseline) {
+        ctx.strokeStyle = isDark ? '#94a3b8' : '#64748b';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        for (let i = 0; i < N_SC; i++) {
+          const x = xFor(i), y = yFor(state.baseline[i]);
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Shaded deviation between live & baseline
+        ctx.fillStyle = 'rgba(6, 182, 212, 0.22)';
+        ctx.beginPath();
+        for (let i = 0; i < N_SC; i++) {
+          const x = xFor(i), y = yFor(state.latestAmp[i]);
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        for (let i = N_SC - 1; i >= 0; i--) {
+          ctx.lineTo(xFor(i), yFor(state.baseline[i]));
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Live 52-subcarrier curve
+      ctx.strokeStyle = '#06b6d4';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      for (let i = 0; i < N_SC; i++) {
+        const x = xFor(i), y = yFor(state.latestAmp[i]);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+
+    function drawWaterfall() {
+      const { ctx, w, h } = prepCanvas($('heatCanvas'), 230);
+      ctx.fillStyle = '#0a122a';
+      ctx.fillRect(0, 0, w, h);
+
+      const cols = state.waterfall.length;
+      if (cols === 0) return;
+
+      const colW = w / MAX_HIST;
+      const rowH = h / N_SC;
+      const xStart = w - cols * colW;
+
+      for (let c = 0; c < cols; c++) {
+        const vec = state.waterfall[c];
+        const x = xStart + c * colW;
+        for (let r = 0; r < N_SC; r++) {
+          // Put subcarrier +26 at top, -26 at bottom
+          const y = h - (r + 1) * rowH;
+          ctx.fillStyle = heatColor(vec[r]);
+          ctx.fillRect(x, y, colW + 0.6, rowH + 0.5);
+        }
+      }
+    }
+
+    function drawCompare() {
+      const { ctx, w, h } = prepCanvas($('cmpCanvas'), 210);
+      const isDark = darkMq.matches;
+      const pad = { l: 38, r: 44, t: 12, b: 20 };
+      const cw = w - pad.l - pad.r;
+      const ch = h - pad.t - pad.b;
+
+      ctx.fillStyle = isDark ? '#090e1a' : '#f8fafc';
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.strokeStyle = isDark ? '#1e293b' : '#e2e8f0';
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= 4; i++) {
+        const y = pad.t + (ch / 4) * i;
+        ctx.beginPath();
+        ctx.moveTo(pad.l, y);
+        ctx.lineTo(w - pad.r, y);
+        ctx.stroke();
+      }
+
+      const pts = state.series;
+      if (pts.length === 0) return;
+
+      const xFor = (i) => pad.l + (i / Math.max(1, MAX_HIST - 1)) * cw;
+      const step = cw / Math.max(1, MAX_HIST - 1);
+      const offset = MAX_HIST - pts.length;
+
+      // PIR active shading
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.20)';
+      pts.forEach((p, idx) => {
+        if (p.pir) ctx.fillRect(xFor(offset + idx), pad.t, step + 1, ch);
+      });
+
+      // CSI Motion Energy (0..25 scale, left axis)
+      ctx.strokeStyle = '#06b6d4';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      pts.forEach((p, idx) => {
+        const x = xFor(offset + idx);
+        const y = pad.t + ch * (1 - Math.max(0, Math.min(1, p.motion / 25)));
+        if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+
+      // Coarse RSSI (zoomed anchor ±8 dB, right axis)
+      const anchor = state.rssiAnchor ?? pts[0].rssi;
+      ctx.strokeStyle = '#8b5cf6';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      pts.forEach((p, idx) => {
+        const x = xFor(offset + idx);
+        const norm = (p.rssi - (anchor - 8)) / 16;
+        const y = pad.t + ch * (1 - Math.max(0, Math.min(1, norm)));
+        if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+
+      // Left axis (CSI) & Right axis (RSSI) labels
+      ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillStyle = '#06b6d4';
+      ctx.textAlign = 'right';
+      ctx.fillText('25', pad.l - 4, pad.t + 8);
+      ctx.fillText('0', pad.l - 4, pad.t + ch);
+
+      ctx.fillStyle = '#8b5cf6';
+      ctx.textAlign = 'left';
+      ctx.fillText(`${anchor + 8}dB`, w - pad.r + 4, pad.t + 8);
+      ctx.fillText(`${anchor}dB`, w - pad.r + 4, pad.t + ch / 2 + 3);
+      ctx.fillText(`${anchor - 8}dB`, w - pad.r + 4, pad.t + ch);
+    }
+
+    function drawAll() {
+      drawSpectrum();
+      drawWaterfall();
+      drawCompare();
+    }
+
+    $('btnPause').addEventListener('click', () => {
+      state.paused = !state.paused;
+      $('btnPause').textContent = state.paused ? 'Resume' : 'Pause';
+      $('btnPause').classList.toggle('btn-active', state.paused);
+    });
+    $('btnRecal').addEventListener('click', startCalibration);
+    $('btnExport').addEventListener('click', () => {
+      const blob = new Blob([state.records.map((r) => JSON.stringify(r)).join('\n') + '\n'], { type: 'application/x-ndjson' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `csi_session_${new Date().toISOString().replace(/[:.]/g, '-')}.jsonl`;
+      a.click();
+    });
+
+    window.addEventListener('resize', drawAll);
+    darkMq.addEventListener('change', drawAll);
+
+    const es = new EventSource('/stream');
+    es.onopen = () => {
+      $('connBadge').innerHTML = '<span class="dot dot-green"></span>LIVE CSI STREAM';
+    };
+    es.onerror = () => {
+      $('connBadge').innerHTML = '<span class="dot dot-amber"></span>RECONNECTING';
+    };
+    es.onmessage = (ev) => {
+      try {
+        handleFrame(JSON.parse(ev.data));
+      } catch (err) {
+        console.error('Bad CSI SSE', err);
+      }
+    };
+  </script>
+</body>
+</html>
