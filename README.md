@@ -24,8 +24,8 @@ CO₂ sensing is explicitly excluded from this project.
 | Phase | Focus | Status |
 | --- | --- | --- |
 | **Phase 1** | Embedded systems fundamentals (PIR, ultrasonic, microphone, BH1750, integration) | **Completed (Hardware-Validated — `05_multisensor` `v0.1.2`)** |
-| **Phase 2** | IoT networking (Wi-Fi, NTP, RSSI, local Mosquitto MQTT, JSON telemetry, LWT) | **Active — Lesson 1 (Wi-Fi + RSSI + NTP)** |
-| Phase 3 | Local data engineering (Bronze/Silver/Gold medallion in DuckDB + Streamlit) | Planned |
+| **Phase 2** | IoT networking (Wi-Fi, NTP, RSSI, local Mosquitto MQTT, JSON telemetry, LWT) | **Completed (Hardware-Validated — `07_multisensor_mqtt` `v0.1.1`, LWT 23 s verified)** |
+| **Phase 3** | Local data engineering (Bronze/Silver/Gold medallion in DuckDB + Streamlit) | **Completed (Live-Validated — `database/home_guardian.duckdb` + `:8501`)** |
 | Phase 4 | Camera integration (Freenove ESP32-S3 WROOM CAM, local YOLO) | Planned |
 | Phase 5 | Wi-Fi CSI sensing (independent experimental module) | Planned |
 | Phase 6 | Sensor fusion (transparent rule-based baseline first) | Planned |

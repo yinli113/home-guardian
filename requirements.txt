@@ -1,0 +1,6 @@
+# TillYes Home Guardian — Phase 3 Local Data Engineering & Analytics Dependencies
+duckdb>=1.2.0
+paho-mqtt>=2.1.0
+streamlit>=1.42.0
+pandas>=2.2.0
+plotly>=6.0.0

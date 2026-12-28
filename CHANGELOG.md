@@ -7,6 +7,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `requirements.txt`: reproducible local Phase 3 Python dependencies (`duckdb`, `paho-mqtt`, `streamlit`, `pandas`, `plotly`).
+- `data_pipeline/schema.sql` & `data_pipeline/transform.sql`: 100% local-first DuckDB Medallion architecture (`bronze.mqtt_raw`, `silver.malformed_raw`, `silver.device_status`, `silver.sensor_readings`, `gold.activity_1m`, `gold.occupancy_sessions`, `gold.zone_transitions`, `gold.false_alarm_breakdown`, `gold.device_health_hourly`) with step-aware + PIR-corroborated ultrasonic filtering and multi-node `(location, device_id, event_ts)` schema design.
+- `data_pipeline/bronze_ingestor.py` & `data_pipeline/build_medallion.py`: idempotent JSONL backfill + live `paho-mqtt` subscriber with short-lived batched DuckDB commits (`3 s` flush, `15 s` Silver/Gold rebuild) and CLI quality reporting.
+- `dashboard/phase3_streamlit.py`: 4-tab local Streamlit analytics dashboard (`http://127.0.0.1:8501/`).
+- `tests/test_medallion_pipeline.py`: automated `unittest` suite validating Bronze idempotency, pre-NTP fallback, all 4 ultrasonic filter tags (`SPIKE_FILTERED`, `FAST_CROSSING`, `STEP_ENTER`, `STEP_DEPART`), stuck-`sound_do` vs. real clap isolation, and Gold rollups.
+
+### Changed
+- `firmware/experiments/07_multisensor_mqtt/07_multisensor_mqtt.ino` (`v0.1.0` → `v0.1.1`): added 1-second analog peak-hold (`telemetrySoundPeakP2p`) so 1 Hz telemetry never drops brief claps, removed stuck `sound_do` from the `SOUND_EVENT` trigger (retaining raw `sound_do` in JSON for Silver diagnostics), and calibrated `SOUND_EVENT_P2P_THRESH` to `80` from real quiet-room captures (`p50=5, p95=10, p99=34`).
+
+### Verified (Hardware)
+- **Phase 3 DuckDB Medallion + Streamlit live-validated (`2026-12-28`):** Backfilled 4,588 real MQTT packets + validated live `v0.1.1` ingestion into `database/home_guardian.duckdb`; Silver isolated 2,346 stuck-`sound_do` false alarms vs. 12 real claps, cleaned 81 uncorroborated ultrasonic spikes, and preserved 428 real step transitions + 51 PIR-corroborated fast crossings; Streamlit dashboard live on `http://127.0.0.1:8501/`; all 5 repository unit tests pass.
+- **Phase 2 LWT unplug test & `07_multisensor_mqtt` `v0.1.1` hardware-validated (`2026-12-28`):** Verified retained `"status":"offline"` LWT publish exactly `23 s` after abrupt USB power loss (`1.5 × 15 s` keepAlive); verified `v0.1.1` Serial boot provenance banner (`GIT_SHA: f285417-dirty`, `BUILT: Dec 28 2026 15:21:17`), zero quiet-air `SOUND_EVENT` spam, and instant single-clap response.
 - `firmware/experiments/08_wifi_csi_probe/08_wifi_csi_probe.ino` (`v0.1.0`) & `secrets.h.example`: real 52-subcarrier IEEE 802.11 LLTF Wi-Fi CSI capture (BSSID-filtered, `WIFI_PS_NONE`, AGC-normalized) alongside `PIR` (`GPIO 4`).
 - `dashboard/csi_monitor_server.py` & `dashboard/csi_monitor.html`: live 30 Hz UDP probe + 52-subcarrier CSI spectrum, waterfall heatmap, and CSI-vs-RSSI-vs-PIR comparison dashboard (`http://127.0.0.1:8768/`) with Pause/Resume & baseline calibration.
 - `dashboard/mqtt_monitor_server.py` & `dashboard/mqtt_monitor.html`: Phase 2 live wireless MQTT activity & LWT dashboard (`http://127.0.0.1:8767/`).

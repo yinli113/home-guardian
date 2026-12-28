@@ -21,7 +21,7 @@
 #endif
 
 constexpr char FW_NAME[]     = "07_multisensor_mqtt";
-constexpr char FW_VERSION[]  = "0.1.0";
+constexpr char FW_VERSION[]  = "0.1.1";
 constexpr char TARGET_FQBN[] = "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=default";
 
 constexpr char DEVICE_ID[]       = "sensor01";
@@ -57,7 +57,7 @@ constexpr unsigned long ECHO_TIMEOUT_US    = 25000UL;
 constexpr float SPEED_OF_SOUND_CM_PER_US   = 0.0343f;
 constexpr float MIN_VALID_CM               = 2.0f;
 constexpr float MAX_VALID_CM               = 400.0f;
-constexpr int   SOUND_EVENT_P2P_THRESH     = 200;     // Tune from quiet room baseline
+constexpr int   SOUND_EVENT_P2P_THRESH     = 80;      // Calibrated from real quiet-room capture (p50=5, p95=10, p99=34)
 constexpr float LIGHT_EVENT_DELTA_THRESH   = 25.0f;
 
 // --- NTP UTC Settings ---
@@ -96,13 +96,15 @@ bool  hasValidDist         = false;
 int   ultrasonicFailStreak = 0;
 bool  ultrasonicOk         = true;
 
-// --- Microphone Rolling Window State ---
+// --- Microphone Rolling Window & 1 s Peak-Hold State ---
 unsigned long micWinStartMs    = 0;
 int  micMin                    = 4095;
 int  micMax                    = 0;
 bool micDoSawHigh              = false;
 int  latestSoundP2p            = 0;
 bool latestSoundDo             = false;
+int  telemetrySoundPeakP2p     = 0;   // Max 50 ms p2p seen across the current 1 s telemetry bucket
+bool telemetrySoundDoAny       = false;
 unsigned long lastSoundEventMs = 0;
 
 // --- BH1750 Light State & Health ---
@@ -307,6 +309,10 @@ void emitPacket(const char *msgType, const char *eventLabel, bool pirActive, uns
   int  rssi   = wifiUp ? WiFi.RSSI() : 0;
   bool mqttUp = mqttClient.connected();
 
+  bool isTelemetry   = (strcmp(msgType, "telemetry") == 0);
+  int  reportSoundP2p = isTelemetry ? telemetrySoundPeakP2p : latestSoundP2p;
+  bool reportSoundDo  = isTelemetry ? telemetrySoundDoAny   : latestSoundDo;
+
   char jsonBuf[512];
   int len = snprintf(
     jsonBuf, sizeof(jsonBuf),
@@ -321,8 +327,8 @@ void emitPacket(const char *msgType, const char *eventLabel, bool pirActive, uns
     isoBuf, (long)epochNow, ntpSynced ? "true" : "false",
     sequenceId, stateToStr(currentState),
     pirActive ? "true" : "false",
-    distStr, luxStr, latestSoundP2p,
-    latestSoundDo ? "true" : "false",
+    distStr, luxStr, reportSoundP2p,
+    reportSoundDo ? "true" : "false",
     rssi, mqttUp ? "true" : "false",
     ultrasonicOk ? "true" : "false",
     bh1750Ok ? "true" : "false"
@@ -434,8 +440,17 @@ void loop() {
     latestSoundP2p = (micMax >= micMin) ? (micMax - micMin) : 0;
     latestSoundDo  = micDoSawHigh;
 
+    if (latestSoundP2p > telemetrySoundPeakP2p) {
+      telemetrySoundPeakP2p = latestSoundP2p;
+    }
+    if (latestSoundDo) {
+      telemetrySoundDoAny = true;
+    }
+
+    // Trigger SOUND_EVENT strictly from analog AO peak-to-peak (avoids stuck KY-037 DO spam/lockout).
+    // Raw sound_do is still emitted in JSON for Silver-layer quality monitoring.
     if (currentState != STATE_WARMUP &&
-        (latestSoundP2p >= SOUND_EVENT_P2P_THRESH || latestSoundDo) &&
+        latestSoundP2p >= SOUND_EVENT_P2P_THRESH &&
         (nowMs - lastSoundEventMs >= EVENT_COOLDOWN_MS)) {
       lastSoundEventMs = nowMs;
       emitPacket("event", "SOUND_EVENT", pirActive, nowMs);
@@ -502,5 +517,7 @@ void loop() {
   if (nowMs - lastTelemetryMs >= TELEMETRY_MS) {
     lastTelemetryMs = nowMs;
     emitPacket("telemetry", nullptr, pirActive, nowMs);
+    telemetrySoundPeakP2p = 0;
+    telemetrySoundDoAny   = false;
   }
 }

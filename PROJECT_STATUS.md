@@ -1,14 +1,31 @@
 # PROJECT_STATUS.md
 
-Last updated: `2026-12-27`
+Last updated: `2026-12-28`
 
 ## Active Phase & Milestone
 
-- **Phase**: Phase 2 Complete (Live MQTT + Wi-Fi CSI Preview Hardware-Validated) → Transitioning to **Phase 3 — Local Data Engineering (DuckDB Bronze/Silver/Gold + Streamlit)**
-- **Lesson**: Next Session — Re-flash `07_multisensor_mqtt`, tune mic pot + quick LWT unplug check, then begin Phase 3 DuckDB Bronze ingestion
-- **Status**: `Session Wrapped Cleanly (2026-12-27)` (ESP32-S3 unplugged; Mosquitto & dashboard servers stopped; `08_wifi_csi_probe` currently on Board #1 flash — re-flash `07_multisensor_mqtt` at start of next session)
+- **Phase**: **Phase 3 — Local Data Engineering (DuckDB Medallion + Streamlit) — LIVE & HARDWARE-VALIDATED**
+- **Lesson**: Phase 3 complete end-to-end (live MQTT → DuckDB Bronze/Silver/Gold + Streamlit on `:8501`), ready for Phase 4 (`Freenove ESP32-S3 WROOM CAM` event-triggered local YOLO) or extended multi-session data collection
+- **Status**: `Session Wrapped Cleanly (2026-12-28)` (Mosquitto, MQTT dashboard, Bronze ingestor, and Streamlit daemons stopped cleanly; `07_multisensor_mqtt` `v0.1.1` flashed & hardware-validated on Board #1; `database/home_guardian.duckdb` rebuilt locally and gitignored)
 
 ## Completed Milestones
+
+- **Phase 3 — Local Data Engineering (DuckDB Bronze/Silver/Gold + Streamlit): HARDWARE-VALIDATED (`2026-12-28`):**
+  - Created local Python virtual environment (`.venv`, gitignored) and reproducible [requirements.txt](requirements.txt) (`duckdb`, `paho-mqtt`, `streamlit`, `pandas`, `plotly`).
+  - Built 100% local-first DuckDB Medallion pipeline in `database/home_guardian.duckdb` (gitignored):
+    - [data_pipeline/schema.sql](data_pipeline/schema.sql): immutable `bronze.mqtt_raw` table with deterministic SHA-256 `ingest_id` PK for idempotent backfills.
+    - [data_pipeline/transform.sql](data_pipeline/transform.sql): reproducible Silver & Gold SQL (`silver.malformed_raw`, `silver.device_status`, `silver.sensor_readings`, `gold.activity_1m`, `gold.occupancy_sessions`, `gold.zone_transitions`, `gold.false_alarm_breakdown`, `gold.device_health_hourly`), keyed multi-node on `(location, device_id, event_ts)` for seamless Phase 4 (CAM) & Phase 5 (multi-link CSI) upgrades.
+    - **Step-aware + cross-modal ultrasonic filter in Silver:** Uses 1 Hz telemetry neighbors + `±2 s` PIR corroboration to separate uncorroborated single-sample glitches (`SPIKE_FILTERED`), PIR-corroborated brief pass-throughs (`FAST_CROSSING`), and real rapid exits/entries (`STEP_DEPART` / `STEP_ENTER`, avoiding naive slew-rate ratchet deadlock).
+    - [data_pipeline/bronze_ingestor.py](data_pipeline/bronze_ingestor.py): dual-mode idempotent JSONL backfill + live `paho-mqtt` subscriber with short-lived batched commits (`3 s` flush, `15 s` Silver/Gold auto-rebuild) so Streamlit reads concurrently with zero DuckDB file-lock contention.
+    - [data_pipeline/build_medallion.py](data_pipeline/build_medallion.py): standalone reproducible CLI builder with quality-metrics reporting.
+    - [dashboard/phase3_streamlit.py](dashboard/phase3_streamlit.py): 4-tab local Streamlit analytics dashboard (`http://127.0.0.1:8501/`) answering occupancy, spatial zone transitions, false-alarm & ultrasonic filter audit, and hourly device/LWT health.
+    - [tests/test_medallion_pipeline.py](tests/test_medallion_pipeline.py): automated `unittest` coverage (5/5 repo unit tests passing).
+  - Backfilled 4,588 real Phase 2 MQTT packets (`mqtt_session_2026-12-28T04-02-13-208Z.jsonl`) and validated live `v0.1.1` ingestion into `database/home_guardian.duckdb`: isolated 2,346 stuck-`sound_do` false alarms vs. 12 real analog claps, filtered 81 uncorroborated ultrasonic spikes while preserving 428 real step transitions and 51 PIR-corroborated fast crossings.
+
+- **Phase 2 Completion — LWT Unplug Test & `07_multisensor_mqtt` `v0.1.1` Acoustic Fix: HARDWARE-VALIDATED (`2026-12-28`):**
+  - **LWT unplug test verified:** Abrupt USB power disconnect triggered Mosquitto broker timeout and retained `"status":"offline"` LWT publish after **23 s** (`1798430766` → `1798430789`, matching MQTT 3.1.1 `1.5 × 15 s keepAlive = 22.5 s`).
+  - **Acoustic diagnosis & `v0.1.1` fix:** Diagnosed missed single claps in `v0.1.0` as 90% cooldown lockout (from stuck `sound_do=true` spam every `500 ms`) + 95% telemetry peak loss (`50 ms` window vs. `1000 ms` publish). Upgraded [07_multisensor_mqtt.ino](firmware/experiments/07_multisensor_mqtt/07_multisensor_mqtt.ino) to `v0.1.1` (`GIT_SHA: f285417-dirty`, `BUILT: Dec 28 2026 15:21:17`) with 1-second analog peak-hold (`telemetrySoundPeakP2p`) and analog-only `SOUND_EVENT` trigger (`SOUND_EVENT_P2P_THRESH = 80`, calibrated from real quiet-room `p50=5, p95=10, p99=34`). Boot provenance verified over Serial and single-clap instant spike verified live on Board #1.
+  - **CSI video review (`csi energy 2.mov`):** Documented Silver filtering requirements for Phase 5 (adaptive quiet baseline separating `instant_delta` vs. `static_delta`, rolling median + hysteresis, unclipped robust z-scores, and `CSI × RSSI` geometry tagging distinguishing off-axis multipath from direct-LOS crossings).
 
 - **Phase 5 Preview — Wi-Fi CSI Probe (`08_wifi_csi_probe` `v0.1.0`): HARDWARE-VALIDATED (`2026-12-27`):**
   - Confirmed `CONFIG_ESP_WIFI_CSI_ENABLED=1` natively enabled in `esp32:esp32` `3.3.12`.
@@ -83,7 +100,7 @@ Last updated: `2026-12-27`
 | `firmware/experiments/00_diagnostics/00_diagnostics.ino` | `0.1.0` | `esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=default` | Hardware-validated diagnostic sketch (identified dead `+` rail on previous breadboard) |
 | `firmware/experiments/05_multisensor/05_multisensor.ino` | `0.1.2` | `esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=default` | **Hardware-Validated** (`STATE: MONITORING`, all 4 sensors streaming live simultaneously) |
 | `firmware/experiments/06_wifi_ntp/06_wifi_ntp.ino` | `0.1.0` | `esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=default` | **Hardware-Validated** (`326772d-dirty`: Wi-Fi `192.168.0.170`, RSSI `-31` to `-34 dBm`, UTC NTP synced, `GPIO 10` ADC1 steady) |
-| `firmware/experiments/07_multisensor_mqtt/07_multisensor_mqtt.ino` | `0.1.0` | `esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=default` | **Hardware-Validated** (`326772d-dirty`: live wireless MQTT telemetry/event/status on `192.168.0.24:1883`, `STATE: MONITORING`, UTC NTP synced, RSSI `-33 dBm`; LWT unplug test pending) |
+| `firmware/experiments/07_multisensor_mqtt/07_multisensor_mqtt.ino` | `0.1.1` | `esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=default` | **Hardware-Validated** (`f285417-dirty`: live MQTT telemetry/event/status on `192.168.0.24:1883`, LWT unplug verified at 23 s, 1 s analog peak-hold + `AO >= 80` single-clap validated, zero `sound_do` spam) |
 | `firmware/experiments/08_wifi_csi_probe/08_wifi_csi_probe.ino` | `0.1.0` | `esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=default` | **Hardware-Validated** (`326772d-dirty`: live 52-subcarrier LLTF CSI on `ch=1`, `rssi=-27 dBm`, `nf=-97 dBm`, `fwi=0`, streaming to `:8768`) |
 
 ## Real Hardware Observations Recorded (Phase 1)
@@ -106,6 +123,6 @@ Last updated: `2026-12-27`
 
 ## Immediate Next Steps (Next Session)
 
-1. Plug Board #1 back into the `COM`/`UART` port (`/dev/cu.usbmodem5D610967321`) and re-flash [07_multisensor_mqtt.ino](firmware/experiments/07_multisensor_mqtt/07_multisensor_mqtt.ino) (`v0.1.0`) over the temporary `08_wifi_csi_probe` sketch.
-2. Start Mosquitto (`/opt/homebrew/opt/mosquitto/sbin/mosquitto -c mqtt/mosquitto.conf -v`), adjust the `KY-037`/`KY-038` blue trimmer pot until `sound_do` sits `LOW` in quiet air, and run the 25 s LWT unplug verification test on `http://127.0.0.1:8767/`.
-3. Begin **Phase 3 — Local Data Engineering**: write a Python MQTT-to-DuckDB Bronze ingestor, build Silver cleaning/slew-rate ultrasonic filtering & Gold activity views, and launch a local Streamlit analytics dashboard.
+1. Explore the Phase 3 Streamlit dashboard (`http://127.0.0.1:8501/`) across live `v0.1.1` activity and verify `gold.zone_transitions`, `gold.occupancy_sessions`, and `gold.false_alarm_breakdown` under normal room activity (including `v0.1.0` vs. `v0.1.1` event quality comparison).
+2. Review/commit Phase 3 code changes (never pushing without explicit approval).
+3. Begin **Phase 4 — Event-Triggered Vision (`Freenove ESP32-S3 WROOM CAM` + local Mac YOLO)** so Gold occupancy/zone events trigger privacy-preserving local snapshots to confirm person presence, doorway crossing direction, and labeled ground truth for Phase 7 ML.
