@@ -7,6 +7,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `firmware/experiments/09_cam_snapshot/09_cam_snapshot.ino` (`v0.1.1`) & `secrets.h.example`: local-LAN-only on-demand JPEG snapshot server (`/health`, `/capture`) for Freenove ESP32-S3 WROOM CAM (`N8R8` 8 MB Flash + 8 MB OPI PSRAM) with full boot provenance banner, auto-detection/fallback to `RGB565` + software `frame2jpg` for non-HW-JPEG sensors (`GC0308` PID `0x009b`), `GPIO 2` privacy indicator LED, UTC NTP sync, and retained MQTT LWT (`home/livingroom/cam01/status`).
+- `vision/yolo_worker.py` & `tests/test_vision_worker.py`: 100% local, zero-disk-image event-triggered YOLO worker subscribing to local Mosquitto triggers (`PIR_MOTION_START`, analog-verified `SOUND_EVENT`, `LIGHT_CHANGE`, `ULTRASONIC_STEP`, and manual `/trigger`), auto-discovering `cam01` LAN URL, enforcing LAN-only HTTP fetches, supporting `--rotate {0,90,180,270}` in-RAM rotation, running `yolo11n.pt` on Apple Silicon MPS (`~23 ms` warm inference), and publishing structured JSON (counts, confidence, normalized centroids, latencies) to `home/livingroom/cam01/vision`.
+- `data_pipeline/transform.sql` & `data_pipeline/build_medallion.py`: added `silver.vision_detections` and `gold.vision_trigger_accuracy`; enriched `gold.occupancy_sessions` and `gold.zone_transitions` with bounded temporal joins (`[-2 s, +10 s]`) appending `'cam_yolo'` to `evidence_sources`.
+- `dashboard/phase3_streamlit.py`: added Tab 5 (`5. Vision Verification (YOLO)`) with trigger-accuracy chart, privacy-safe normalized person centroid map, latency KPIs, and multi-node Tab 4 LWT health (`sensor01` + `cam01`).
+
+### Changed
+- `.gitignore`: added `vision/models/`, `*.pt`, and `*.onnx` so local model weights never enter Git.
+- `requirements.txt`: added `requests`, `pillow`, and `ultralytics` for Phase 4 local vision inference.
+- `docs/hardware/hardware_inventory.md`: updated Freenove ESP32-S3 WROOM CAM with silicon-verified `N8R8` (8 MB Flash + 8 MB OPI PSRAM), `GC0308` (`PID=0x009b`) sensor, and verified FQBN.
+- `tests/test_medallion_pipeline.py`: added `test_phase4_vision_detections_and_cam_yolo_gold_enrichment` (`12/12` repository unit tests passing).
+
+### Verified (Hardware)
+- **Phase 4 Dual-Board Event-Triggered Vision hardware-validated (`2026-12-30`):** Validated `09_cam_snapshot` `v0.1.1` on `/dev/cu.usbmodem5D2F0830241` (`N8R8`, `GC0308` `0x009b`, LAN `192.168.0.179`) triggered live over Mosquitto by Board #1 (`sensor01` `v0.1.1`) across `49` snapshots (`35` `PIR_MOTION_START`, `11` `LIGHT_CHANGE`, `3` `ULTRASONIC_STEP`); confirmed Apple Silicon MPS `yolo11n` inference at `15.4–33.5 ms` (`~276 ms` ESP32-S3 capture + SW JPEG encode, `~388–555 ms` end-to-end), diagnosed 90° vertical PCB sensor rotation (`--rotate 270`) and narrow `GC0308` FoV vs. wide PIR dome, and verified live 4-modality Gold corroboration (`['pir', 'ultrasonic', 'lux', 'cam_yolo']` in `gold.occupancy_sessions` and `['pir', 'ultrasonic', 'cam_yolo']` in `gold.zone_transitions`) in `database/home_guardian.duckdb` (`7,150` Bronze rows, `0` malformed).
+
+## [0.3.0] - 2026-12-28
+
+### Added
 - `requirements.txt`: reproducible local Phase 3 Python dependencies (`duckdb`, `paho-mqtt`, `streamlit`, `pandas`, `plotly`).
 - `data_pipeline/schema.sql` & `data_pipeline/transform.sql`: 100% local-first DuckDB Medallion architecture (`bronze.mqtt_raw`, `silver.malformed_raw`, `silver.device_status`, `silver.sensor_readings`, `gold.activity_1m`, `gold.occupancy_sessions`, `gold.zone_transitions`, `gold.false_alarm_breakdown`, `gold.device_health_hourly`) with step-aware + PIR-corroborated ultrasonic filtering and multi-node `(location, device_id, event_ts)` schema design.
 - `data_pipeline/bronze_ingestor.py` & `data_pipeline/build_medallion.py`: idempotent JSONL backfill + live `paho-mqtt` subscriber with short-lived batched DuckDB commits (`3 s` flush, `15 s` Silver/Gold rebuild) and CLI quality reporting.

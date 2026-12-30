@@ -1,14 +1,33 @@
 # PROJECT_STATUS.md
 
-Last updated: `2026-12-28`
+Last updated: `2026-12-30`
 
 ## Active Phase & Milestone
 
-- **Phase**: **Phase 3 — Local Data Engineering (DuckDB Medallion + Streamlit) — LIVE & HARDWARE-VALIDATED**
-- **Lesson**: Phase 3 complete end-to-end (live MQTT → DuckDB Bronze/Silver/Gold + Streamlit on `:8501`), ready for Phase 4 (`Freenove ESP32-S3 WROOM CAM` event-triggered local YOLO) or extended multi-session data collection
-- **Status**: `Session Wrapped Cleanly (2026-12-28)` (Mosquitto, MQTT dashboard, Bronze ingestor, and Streamlit daemons stopped cleanly; `07_multisensor_mqtt` `v0.1.1` flashed & hardware-validated on Board #1; `database/home_guardian.duckdb` rebuilt locally and gitignored)
+- **Phase**: **Phase 4 — Event-Triggered Local Vision (`Freenove ESP32-S3 WROOM CAM` + Local Apple Silicon MPS YOLO) — HARDWARE-VALIDATED**
+- **Lesson**: Phase 4 complete end-to-end (`sensor01` MQTT triggers → `vision/yolo_worker.py` → `cam01` LAN `/capture` → Apple Silicon MPS `yolo11n.pt` → `home/livingroom/cam01/vision` → DuckDB `silver.vision_detections` & `'cam_yolo'`-enriched `gold.occupancy_sessions` / `gold.zone_transitions` + Streamlit Tab 5), ready for **Phase 5 (Multi-Link Wireless Wi-Fi CSI Room Map)**
+- **Status**: `Session Wrapped Cleanly (2026-12-30)` (Mosquitto, Bronze ingestor, YOLO vision worker, and Streamlit daemons all stopped cleanly; `database/home_guardian.duckdb` rebuilt at `7,150` Bronze rows / `49` live vision detections / `0` malformed; `12/12` repo unit tests passing)
 
 ## Completed Milestones
+
+- **Phase 4 — Event-Triggered Vision (`Freenove ESP32-S3 WROOM CAM` + Local Apple Silicon MPS YOLO): HARDWARE-VALIDATED (`2026-12-30`):**
+  - **Silicon & Hardware Discovery (`esptool v5.3.1 flash-id` on `/dev/cu.usbmodem5D2F0830241`):**
+    - Verified `ESP32-S3 (QFN56) rev v0.2`, MAC `7c:0c:5f:4e:c4:84`, **`8 MB` Quad Flash** (`0x20/0x4017` — **`N8R8`**, *not* `N16R8` like Board #1!), **`8 MB` Embedded OPI PSRAM (`AP_3v3`)**, WCH CH343 USB-UART bridge.
+    - Verified FQBN: `esp32:esp32:esp32s3:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=opi,CDCOnBoot=default`.
+    - Verified `DC-03 08-V1` camera module is **GalaxyCore `GC0308` (`PID=0x009b`)** on `CAMERA_MODEL_ESP32S3_EYE` pins (`SIOD=4, SIOC=5, XCLK=15, PCLK=13, VSYNC=6, HREF=7, Y2..Y9=11,9,8,10,12,18,17,16`), outputting native `640×480` VGA `RGB565` (no hardware JPEG encoder → automatic fallback to software `frame2jpg(quality=80)` in PSRAM).
+  - **Local-LAN-Only Snapshot Firmware ([09_cam_snapshot.ino](firmware/experiments/09_cam_snapshot/09_cam_snapshot.ino) `v0.1.1`):**
+    - Flashed & hardware-validated (`GIT_SHA: 9442402-dirty`, `BUILT: Dec 30 2026 11:05:31`, LAN IP `192.168.0.179`, RSSI `-36 dBm`, UTC NTP synced).
+    - Privacy-first design: single on-demand JPEG `GET /capture` + JSON `GET /health` on local LAN only (zero continuous video stream, zero SD recording, onboard blue LED `GPIO 2` lights briefly *only* during active capture, retained QoS-1 MQTT LWT on `home/livingroom/cam01/status`).
+  - **Event-Triggered Local YOLO Worker ([vision/yolo_worker.py](vision/yolo_worker.py)):**
+    - Installed native Python `3.14` Apple Silicon wheels (`torch 2.16.0`, `torchvision 0.29.2`, `ultralytics 8.4.265`; `yolo11n.pt` cached locally in gitignored `vision/models/`).
+    - Auto-discovers `cam01` LAN URL from retained `home/livingroom/cam01/status`, enforces LAN-only URLs, runs 100% in-memory JPEG inference on Apple Silicon **MPS** (`15.4–33.5 ms` warm inference after 1-frame startup warm-up, `~276 ms` ESP32-S3 capture + SW JPEG encode, `~388–555 ms` median end-to-end), discards raw pixels immediately, and publishes lightweight structured JSON (`person_detected`, `person_count`, `max_person_conf`, `detected_classes`, normalized `(cx, cy, w, h)` centroids, latencies) to `home/livingroom/cam01/vision`.
+    - Added `--rotate {0,90,180,270}` in-RAM orientation correction after diagnosing 90° sideways `GC0308` output when standing the Freenove PCB vertically (`--rotate 270`).
+  - **Medallion & Streamlit Phase 4 Upgrade ([data_pipeline/transform.sql](data_pipeline/transform.sql), [dashboard/phase3_streamlit.py](dashboard/phase3_streamlit.py)):**
+    - Added `silver.vision_detections` & `gold.vision_trigger_accuracy`, enriched `gold.occupancy_sessions` (`[-2s, +10s]`) and `gold.zone_transitions` (`[-2s, +10s]`) with `'cam_yolo'` in `evidence_sources` and vision confirmation columns, and added Streamlit **Tab 5 (`5. Vision Verification (YOLO)`)** + multi-node Tab 4 LWT health.
+  - **Dual-Board Hardware Validation (`sensor01` + `cam01` → DuckDB Medallion):**
+    - Collected `49` live event-triggered snapshots across all 3 trigger classes (`35` `PIR_MOTION_START`, `11` `LIGHT_CHANGE`, `3` `ULTRASONIC_STEP`); verified `bronze.mqtt_raw` = `7,150` (`0` malformed), `silver.vision_detections` = `49`, and live 4-modality Gold corroboration in `gold.occupancy_sessions` (`evidence_sources = ['pir', 'ultrasonic', 'lux', 'cam_yolo']`, Sessions `#24` & `#32`) and `gold.zone_transitions` (`['pir', 'ultrasonic', 'cam_yolo']`, Transition `#602`).
+    - **Real hardware findings documented:** `GC0308`'s narrow ~55–60° FoV vs. `HC-SR501` PIR's ~110° cone (plus waist-level close-up framing hiding head/shoulders and 90° vertical PCB orientation before `--rotate 270`) produced low desk-level confirmation rates (`2/49` across tests) and 1 low-res false object class (`'bicycle'`, safely isolated from `person_detected`). Recommends elevated corner mounting (~1.5–2.0 m looking down) for full-body framing in production.
+    - All **12/12** repository unit tests pass ([test_serial_monitor.py](tests/test_serial_monitor.py) + [test_medallion_pipeline.py](tests/test_medallion_pipeline.py) + [test_vision_worker.py](tests/test_vision_worker.py)).
 
 - **Phase 3 — Local Data Engineering (DuckDB Bronze/Silver/Gold + Streamlit): HARDWARE-VALIDATED (`2026-12-28`):**
   - Created local Python virtual environment (`.venv`, gitignored) and reproducible [requirements.txt](requirements.txt) (`duckdb`, `paho-mqtt`, `streamlit`, `pandas`, `plotly`).
@@ -75,7 +94,7 @@ Last updated: `2026-12-28`
 | GY-302 BH1750 light sensor | 1 | **Hardware-Validated** (I²C `0x23`, `VCC → 3.3V + rail`, `SDA → GPIO 8`, `SCL → GPIO 9`, `ADDR → NC`) |
 | Microphone sensor module (`KY-037`/`KY-038`) | 1 | **Hardware-Validated** (`+ → 3.3V + rail`, `AO → GPIO 10` (`ADC1_CH9`, Wi-Fi safe), `DO → GPIO 7`) |
 | Feather V2 | 1 | **Verified from photo** (`Adafruit Feather ESP32 V2`, `ESP32-PICO-MINI-02`, with STEMMA QT I²C cable; headers unsoldered) |
-| Freenove ESP32-S3 WROOM CAM | 1 | **Verified** (`ESPRESSIF ESP32-S3-WROOM-1`, `DC-03 08-V1`, reserved for Phase 4) |
+| Freenove ESP32-S3 WROOM CAM | 1 | **Hardware-Validated** (`ESP32-S3-WROOM-1 N8R8`, 8 MB Flash + 8 MB OPI PSRAM, MAC `7c:0c:5f:4e:c4:84`, `GC0308` PID `0x009b` VGA RGB565 + SW JPEG, `UART` CH343 `/dev/cu.usbmodem5D2F0830241`, FQBN `esp32:esp32:esp32s3:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=opi,CDCOnBoot=default`) |
 | LDR-MH light sensor | Available | Unverified — awaiting photo (optional alternative) |
 | Arduino Uno | 1 | Unverified — awaiting photo (optional) |
 
@@ -102,6 +121,7 @@ Last updated: `2026-12-28`
 | `firmware/experiments/06_wifi_ntp/06_wifi_ntp.ino` | `0.1.0` | `esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=default` | **Hardware-Validated** (`326772d-dirty`: Wi-Fi `192.168.0.170`, RSSI `-31` to `-34 dBm`, UTC NTP synced, `GPIO 10` ADC1 steady) |
 | `firmware/experiments/07_multisensor_mqtt/07_multisensor_mqtt.ino` | `0.1.1` | `esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=default` | **Hardware-Validated** (`f285417-dirty`: live MQTT telemetry/event/status on `192.168.0.24:1883`, LWT unplug verified at 23 s, 1 s analog peak-hold + `AO >= 80` single-clap validated, zero `sound_do` spam) |
 | `firmware/experiments/08_wifi_csi_probe/08_wifi_csi_probe.ino` | `0.1.0` | `esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=default` | **Hardware-Validated** (`326772d-dirty`: live 52-subcarrier LLTF CSI on `ch=1`, `rssi=-27 dBm`, `nf=-97 dBm`, `fwi=0`, streaming to `:8768`) |
+| `firmware/experiments/09_cam_snapshot/09_cam_snapshot.ino` | `0.1.1` | `esp32:esp32:esp32s3:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=opi,CDCOnBoot=default` | **Hardware-Validated** (`9442402-dirty`: `GC0308` PID `0x009b` `RGB565_SW_JPEG` VGA in OPI PSRAM, LAN `/health` + `/capture` on `192.168.0.179`, `GPIO 2` privacy LED, retained MQTT LWT on `home/livingroom/cam01/status`) |
 
 ## Real Hardware Observations Recorded (Phase 1)
 
@@ -123,6 +143,6 @@ Last updated: `2026-12-28`
 
 ## Immediate Next Steps (Next Session)
 
-1. Explore the Phase 3 Streamlit dashboard (`http://127.0.0.1:8501/`) across live `v0.1.1` activity and verify `gold.zone_transitions`, `gold.occupancy_sessions`, and `gold.false_alarm_breakdown` under normal room activity (including `v0.1.0` vs. `v0.1.1` event quality comparison).
-2. Review/commit Phase 3 code changes (never pushing without explicit approval).
-3. Begin **Phase 4 — Event-Triggered Vision (`Freenove ESP32-S3 WROOM CAM` + local Mac YOLO)** so Gold occupancy/zone events trigger privacy-preserving local snapshots to confirm person presence, doorway crossing direction, and labeled ground truth for Phase 7 ML.
+1. Review and commit Phase 4 changes locally (never pushing without explicit approval).
+2. Begin **Phase 5 — Multi-Node Wireless Wi-Fi CSI Room Map** using the 2nd `YD-ESP32-S3` N16R8 + `Adafruit Feather ESP32 V2` (plus Board #1 `sensor01`) to stream multi-link 52-subcarrier CSI over MQTT into DuckDB with Silver adaptive quiet-baseline filtering (`instant_delta` vs `static_delta`, rolling median + hysteresis, `CSI × RSSI` geometry tagging) and live 2D Fresnel-zone movement visualization.
+3. Optional Phase 4 enhancement during Phase 5/7 data collection: mount `cam01` elevated (~1.5–2.0 m looking down across the room with `--rotate 270` if vertical) and optionally enable `yolo11n-pose.pt` to generate automated person/posture ground-truth labels for camera-free CSI ML training.

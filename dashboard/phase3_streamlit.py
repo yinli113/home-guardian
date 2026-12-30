@@ -34,7 +34,7 @@ from data_pipeline.build_medallion import (
 )
 
 st.set_page_config(
-    page_title="TillYes Home Guardian — Phase 3 Analytics",
+    page_title="TillYes Home Guardian — Local Multimodal Analytics",
     page_icon="🏠",
     layout="wide",
 )
@@ -52,10 +52,10 @@ def query_df(db_path: pathlib.Path, sql: str, params: list | None = None) -> pd.
 
 
 def main() -> None:
-    st.title("TillYes Home Guardian — Phase 3 Local Analytics")
+    st.title("TillYes Home Guardian — Local Multimodal & Vision Analytics")
     st.caption(
         "100% Local-First DuckDB Medallion (`bronze` → `silver` → `gold`) · "
-        "Multi-Node & Phase 4/5 Ready"
+        "Multisensor (`sensor01`) + Event-Triggered Local YOLO (`cam01`)"
     )
 
     with st.sidebar:
@@ -141,38 +141,49 @@ def main() -> None:
             (SELECT COUNT(*) FROM silver.sensor_readings WHERE location = ? AND device_id = ?) AS silver_rows,
             (SELECT COUNT(*) FROM gold.occupancy_sessions WHERE location = ? AND device_id = ?) AS session_count,
             (SELECT COALESCE(SUM(false_sound_do_stuck_events), 0) FROM gold.false_alarm_breakdown WHERE location = ? AND device_id = ?) AS false_sound_events,
-            (SELECT COALESCE(SUM(ultrasonic_spikes_removed), 0) FROM gold.false_alarm_breakdown WHERE location = ? AND device_id = ?) AS spikes_removed
+            (SELECT COALESCE(SUM(ultrasonic_spikes_removed), 0) FROM gold.false_alarm_breakdown WHERE location = ? AND device_id = ?) AS spikes_removed,
+            (SELECT COUNT(*) FROM silver.vision_detections WHERE location = ?) AS vision_snapshots,
+            (SELECT COUNT(*) FROM silver.vision_detections WHERE location = ? AND person_detected) AS vision_person_hits
         """,
-        [sel_location, sel_device] * 4,
+        [sel_location, sel_device] * 4 + [sel_location, sel_location],
     )
     status_df = query_df(
         db_path,
         """
-        SELECT event_ts, status, fw_version, ip_address, rssi_dbm, ts_source, is_lwt_offline
+        SELECT event_ts, device_id, status, fw_version, ip_address, rssi_dbm, ts_source, is_lwt_offline
         FROM silver.device_status
-        WHERE location = ? AND device_id = ?
+        WHERE location = ?
         ORDER BY event_ts DESC
         """,
-        [sel_location, sel_device],
+        [sel_location],
+    )
+    sel_status_df = status_df[status_df["device_id"] == sel_device] if not status_df.empty else status_df
+    latest_status = sel_status_df["status"].iloc[0].upper() if not sel_status_df.empty else "UNKNOWN"
+    latest_fw = (
+        sel_status_df["fw_version"].dropna().iloc[0]
+        if (not sel_status_df.empty and sel_status_df["fw_version"].notna().any())
+        else "n/a"
     )
 
-    latest_status = status_df["status"].iloc[0].upper() if not status_df.empty else "UNKNOWN"
-    latest_fw = status_df["fw_version"].dropna().iloc[0] if (not status_df.empty and status_df["fw_version"].notna().any()) else "n/a"
+    vision_snaps = int(counts_df["vision_snapshots"].iloc[0])
+    vision_hits = int(counts_df["vision_person_hits"].iloc[0])
 
     # Top KPI row
-    k1, k2, k3, k4, k5 = st.columns(5)
-    k1.metric("Device Status (LWT)", latest_status, delta=f"fw {latest_fw}")
+    k1, k2, k3, k4, k5, k6 = st.columns(6)
+    k1.metric("Sensor Status (LWT)", latest_status, delta=f"fw {latest_fw}")
     k2.metric("Bronze Raw Packets", f"{int(counts_df['bronze_rows'].iloc[0]):,}", delta=f"{int(counts_df['malformed_rows'].iloc[0])} malformed")
     k3.metric("Occupancy Sessions", f"{int(counts_df['session_count'].iloc[0])}")
-    k4.metric("False SOUND_DO Filtered", f"{int(counts_df['false_sound_events'].iloc[0]):,}")
-    k5.metric("Ultrasonic Spikes Cleaned", f"{int(counts_df['spikes_removed'].iloc[0]):,}")
+    k4.metric("YOLO Vision Checks", f"{vision_snaps}", delta=f"{vision_hits} person confirmed")
+    k5.metric("False SOUND_DO Filtered", f"{int(counts_df['false_sound_events'].iloc[0]):,}")
+    k6.metric("Ultrasonic Spikes Cleaned", f"{int(counts_df['spikes_removed'].iloc[0]):,}")
 
-    tab1, tab2, tab3, tab4 = st.tabs(
+    tab1, tab2, tab3, tab4, tab5 = st.tabs(
         [
             "1. Occupancy & Telemetry",
             "2. Zone Transitions (Where?)",
             "3. False-Alarm & Filter Audit",
             "4. Device & LWT Health",
+            "5. Vision Verification (YOLO)",
         ]
     )
 
@@ -347,6 +358,9 @@ def main() -> None:
                     duration_s,
                     session_class,
                     evidence_sources,
+                    vision_person_confirmed,
+                    vision_max_person_count,
+                    vision_max_person_conf,
                     min_distance_cm,
                     peak_sound_raw,
                     lux_range
@@ -407,7 +421,10 @@ def main() -> None:
                 distance_after_cm,
                 light_lux,
                 lux_delta_5s,
-                evidence_sources
+                evidence_sources,
+                vision_person_confirmed,
+                vision_person_count,
+                vision_max_person_conf
             FROM gold.zone_transitions
             WHERE location = ? AND device_id = ?
             ORDER BY transition_ts DESC
@@ -535,7 +552,7 @@ def main() -> None:
         st.dataframe(jump_examples, use_container_width=True, hide_index=True)
 
     # -------------------------------------------------------------------------
-    # TAB 4: Device & LWT Health
+    # TAB 4: Device & LWT Health (All Nodes in Location: sensor01 + cam01)
     # -------------------------------------------------------------------------
     with tab4:
         st.subheader("Hourly Device & Network Reliability (`gold.device_health_hourly`)")
@@ -544,18 +561,132 @@ def main() -> None:
             """
             SELECT *
             FROM gold.device_health_hourly
-            WHERE location = ? AND device_id = ?
-            ORDER BY hour_start DESC
+            WHERE location = ?
+            ORDER BY hour_start DESC, device_id
             """,
-            [sel_location, sel_device],
+            [sel_location],
         )
         st.dataframe(health_df, use_container_width=True, hide_index=True)
 
-        st.subheader("LWT Online / Offline Lifecycle (`silver.device_status`)")
+        st.subheader("LWT Online / Offline Lifecycle (`silver.device_status` — All Nodes)")
         if not status_df.empty:
             st.dataframe(status_df, use_container_width=True, hide_index=True)
         else:
             st.write("No `/status` lifecycle messages captured yet.")
+
+    # -------------------------------------------------------------------------
+    # TAB 5: Phase 4 Event-Triggered Local YOLO Vision Verification
+    # -------------------------------------------------------------------------
+    with tab5:
+        st.subheader("Event-Triggered Vision Verification (`silver.vision_detections` & `gold.vision_trigger_accuracy`)")
+        st.info(
+            "**100% Privacy-Preserving & Event-Triggered:** `cam01` captures single VGA snapshots on demand "
+            "only when local sensors trigger; raw pixels are discarded in RAM immediately after local Apple Silicon "
+            "YOLO inference, storing only structured counts, confidence, latency, and normalized centroids."
+        )
+
+        vision_df = query_df(
+            db_path,
+            """
+            SELECT
+                event_ts,
+                device_id,
+                trigger_source_device,
+                trigger_event,
+                camera_sensor,
+                person_detected,
+                person_count,
+                object_count,
+                max_person_conf,
+                detected_classes,
+                primary_person_cx,
+                primary_person_cy,
+                camera_capture_ms,
+                http_fetch_ms,
+                inference_ms,
+                total_latency_ms,
+                jpeg_bytes,
+                model,
+                device_backend
+            FROM silver.vision_detections
+            WHERE location = ?
+            ORDER BY event_ts DESC
+            LIMIT 200
+            """,
+            [sel_location],
+        )
+        acc_df = query_df(
+            db_path,
+            """
+            SELECT *
+            FROM gold.vision_trigger_accuracy
+            WHERE location = ?
+            ORDER BY total_snapshots DESC
+            """,
+            [sel_location],
+        )
+
+        if vision_df.empty:
+            st.warning(
+                "No vision detections ingested yet. Start `vision/yolo_worker.py` alongside "
+                "`data_pipeline/bronze_ingestor.py --live` and trigger `sensor01` (or publish to "
+                "`home/livingroom/cam01/trigger`)."
+            )
+        else:
+            v1, v2, v3, v4 = st.columns(4)
+            total_v = len(vision_df)
+            confirmed_v = int(vision_df["person_detected"].sum())
+            rate_v = 100.0 * confirmed_v / total_v if total_v else 0.0
+            v1.metric("Vision Snapshots", f"{total_v}")
+            v2.metric("Person Confirmation Rate", f"{rate_v:.1f}%", delta=f"{confirmed_v}/{total_v} frames")
+            v3.metric("Median YOLO Inference", f"{vision_df['inference_ms'].median():.1f} ms", delta=str(vision_df["device_backend"].iloc[0]))
+            v4.metric("Median End-to-End Latency", f"{vision_df['total_latency_ms'].median():.1f} ms", delta=f"cam {vision_df['camera_capture_ms'].median():.0f} ms")
+
+            col_vl, col_vr = st.columns(2)
+            with col_vl:
+                if not acc_df.empty:
+                    fig_acc = px.bar(
+                        acc_df,
+                        x="trigger_event",
+                        y="person_confirmation_rate_pct",
+                        text="total_snapshots",
+                        color="trigger_event",
+                        title="Person Confirmation Rate (%) by Trigger Event (label = snapshot count)",
+                        labels={
+                            "trigger_event": "Trigger Event",
+                            "person_confirmation_rate_pct": "Person Confirmed (%)",
+                        },
+                        range_y=[0, 110],
+                    )
+                    fig_acc.update_layout(showlegend=False, height=340)
+                    st.plotly_chart(fig_acc, use_container_width=True)
+
+            with col_vr:
+                centroids = vision_df.dropna(subset=["primary_person_cx", "primary_person_cy"])
+                if not centroids.empty:
+                    fig_pos = px.scatter(
+                        centroids,
+                        x="primary_person_cx",
+                        y="primary_person_cy",
+                        color="max_person_conf",
+                        size="person_count",
+                        hover_data=["event_ts", "trigger_event", "max_person_conf"],
+                        title="Privacy-Safe Person Centroid Map (Normalized Camera Frame 0–1)",
+                        labels={"primary_person_cx": "Horizontal X (0=Left, 1=Right)", "primary_person_cy": "Vertical Y (0=Top, 1=Bottom)"},
+                        range_x=[0, 1],
+                        range_y=[1, 0],
+                        color_continuous_scale="Viridis",
+                    )
+                    fig_pos.update_layout(height=340)
+                    st.plotly_chart(fig_pos, use_container_width=True)
+                else:
+                    st.info("No person centroids detected in the current window yet.")
+
+            st.subheader("Trigger Accuracy & Latency Rollup (`gold.vision_trigger_accuracy`)")
+            st.dataframe(acc_df, use_container_width=True, hide_index=True)
+
+            st.subheader("Recent Vision Detections (`silver.vision_detections`)")
+            st.dataframe(vision_df, use_container_width=True, hide_index=True)
 
 
 if __name__ == "__main__":

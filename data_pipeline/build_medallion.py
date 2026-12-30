@@ -69,11 +69,13 @@ def rebuild_medallion(db_path: pathlib.Path = DEFAULT_DB_PATH) -> dict[str, int]
             "silver.malformed_raw",
             "silver.device_status",
             "silver.sensor_readings",
+            "silver.vision_detections",
             "gold.activity_1m",
             "gold.occupancy_sessions",
             "gold.zone_transitions",
             "gold.false_alarm_breakdown",
             "gold.device_health_hourly",
+            "gold.vision_trigger_accuracy",
         ]
         counts: dict[str, int] = {}
         for tbl in tables:

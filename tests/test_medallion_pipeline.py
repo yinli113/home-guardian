@@ -138,6 +138,71 @@ def _make_status_line(ts: datetime.datetime, status: str) -> str:
     return json.dumps(envelope, separators=(",", ":"))
 
 
+def _make_vision_line(
+    ts: datetime.datetime,
+    seq: int,
+    *,
+    trigger_event: str = "PIR_MOTION_START",
+    trigger_source_device: str = "sensor01",
+    person_detected: bool = True,
+    person_count: int = 1,
+    max_person_conf: float | None = 0.84,
+    cx: float = 0.52,
+    cy: float = 0.61,
+) -> str:
+    detections = []
+    detected_classes: list[str] = []
+    if person_detected and person_count > 0:
+        detections.append(
+            {
+                "class": "person",
+                "class_id": 0,
+                "conf": max_person_conf or 0.84,
+                "cx": cx,
+                "cy": cy,
+                "w": 0.30,
+                "h": 0.50,
+            }
+        )
+        detected_classes = ["person"]
+
+    payload = {
+        "schema_version": "1.0",
+        "msg_type": "vision_detection",
+        "device_id": "cam01",
+        "location": "livingroom",
+        "utc_iso8601": ts.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "epoch_s": int(ts.timestamp()),
+        "sequence_id": seq,
+        "trigger_source_device": trigger_source_device,
+        "trigger_event": trigger_event,
+        "trigger_ts": ts.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "camera_sensor": "GC0308",
+        "image_width": 640,
+        "image_height": 480,
+        "jpeg_bytes": 19500,
+        "camera_capture_ms": 270,
+        "http_fetch_ms": 350.0,
+        "inference_ms": 21.5,
+        "total_latency_ms": 372.0,
+        "model": "yolo11n.pt",
+        "device_backend": "mps",
+        "conf_threshold": 0.35,
+        "person_detected": person_detected,
+        "person_count": person_count if person_detected else 0,
+        "object_count": len(detections),
+        "max_person_conf": max_person_conf if person_detected else None,
+        "detected_classes": detected_classes,
+        "detections": detections,
+    }
+    envelope = {
+        "topic": "home/livingroom/cam01/vision",
+        "received_at": ts.isoformat(timespec="milliseconds"),
+        "payload": payload,
+    }
+    return json.dumps(envelope, separators=(",", ":"))
+
+
 class TestMedallionPipeline(unittest.TestCase):
     def setUp(self) -> None:
         self.tmpdir = tempfile.TemporaryDirectory()
@@ -310,6 +375,101 @@ class TestMedallionPipeline(unittest.TestCase):
             # Gold sessions & zone transitions non-empty
             self.assertGreaterEqual(counts["gold.occupancy_sessions"], 1)
             self.assertGreaterEqual(counts["gold.zone_transitions"], 3)
+            self.assertEqual(counts["silver.vision_detections"], 0)
+        finally:
+            con.close()
+
+    def test_phase4_vision_detections_and_cam_yolo_gold_enrichment(self) -> None:
+        base = datetime.datetime(2026, 12, 30, 1, 0, 0, tzinfo=datetime.timezone.utc)
+        vision_jsonl = pathlib.Path(self.tmpdir.name) / "vision_events.jsonl"
+        # First backfill base sensor session
+        backfill_jsonl(self.db_path, self.jsonl_path)
+
+        # Add 2 vision detections:
+        # 1) Person confirmed +1 s after the PIR fast-crossing at base+5s (2026-12-28T04:00:05Z)
+        sensor_base = datetime.datetime(2026, 12, 28, 4, 0, 0, tzinfo=datetime.timezone.utc)
+        v_lines = [
+            _make_vision_line(
+                sensor_base + datetime.timedelta(seconds=6),
+                1,
+                trigger_event="PIR_MOTION_START",
+                person_detected=True,
+                person_count=1,
+                max_person_conf=0.88,
+                cx=0.75,
+                cy=0.82,
+            ),
+            # 2) Empty snapshot on a later unrelated sound trigger
+            _make_vision_line(
+                base + datetime.timedelta(seconds=10),
+                2,
+                trigger_event="SOUND_EVENT",
+                person_detected=False,
+                person_count=0,
+                max_person_conf=None,
+            ),
+        ]
+        vision_jsonl.write_text("\n".join(v_lines) + "\n", encoding="utf-8")
+        read_v, ins_v = backfill_jsonl(self.db_path, vision_jsonl)
+        self.assertEqual((read_v, ins_v), (2, 2))
+
+        counts = rebuild_medallion(self.db_path)
+        self.assertEqual(counts["silver.vision_detections"], 2)
+        self.assertEqual(counts["gold.vision_trigger_accuracy"], 2)
+
+        con = duckdb.connect(str(self.db_path), read_only=True)
+        try:
+            # Verify silver.vision_detections parsed centroids cleanly
+            person_row = con.execute(
+                """
+                SELECT person_detected, person_count, primary_person_cx, primary_person_cy, camera_sensor
+                FROM silver.vision_detections
+                WHERE sequence_id = 1
+                """
+            ).fetchone()
+            self.assertEqual(person_row, (True, 1, 0.75, 0.82, "GC0308"))
+
+            empty_row = con.execute(
+                """
+                SELECT person_detected, person_count, primary_person_cx, primary_person_cy
+                FROM silver.vision_detections
+                WHERE sequence_id = 2
+                """
+            ).fetchone()
+            self.assertEqual(empty_row, (False, 0, None, None))
+
+            # Verify 'cam_yolo' appended to gold.occupancy_sessions and gold.zone_transitions
+            sess = con.execute(
+                """
+                SELECT vision_person_confirmed, vision_max_person_count, evidence_sources
+                FROM gold.occupancy_sessions
+                WHERE vision_person_confirmed = TRUE
+                """
+            ).fetchall()
+            self.assertGreaterEqual(len(sess), 1)
+            self.assertIn("cam_yolo", sess[0][2])
+
+            trans = con.execute(
+                """
+                SELECT to_zone, vision_person_confirmed, evidence_sources
+                FROM gold.zone_transitions
+                WHERE vision_person_confirmed = TRUE
+                """
+            ).fetchall()
+            self.assertGreaterEqual(len(trans), 1)
+            self.assertIn("cam_yolo", trans[0][2])
+
+            # Verify gold.vision_trigger_accuracy confirmation rates
+            acc = dict(
+                con.execute(
+                    """
+                    SELECT trigger_event, person_confirmation_rate_pct
+                    FROM gold.vision_trigger_accuracy
+                    """
+                ).fetchall()
+            )
+            self.assertEqual(acc["PIR_MOTION_START"], 100.0)
+            self.assertEqual(acc["SOUND_EVENT"], 0.0)
         finally:
             con.close()
 

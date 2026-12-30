@@ -23,6 +23,9 @@ database/gold/*
 *.duckdb.wal
 *.parquet
 ml/datasets/
+vision/models/
+*.pt
+*.onnx
 *.jpg
 *.jpeg
 *.png

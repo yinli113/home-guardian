@@ -413,6 +413,123 @@ final_silver AS (
 SELECT * FROM final_silver;
 
 -- ============================================================================
+-- SILVER 3: Event-Triggered Local YOLO Vision Detections (%/vision)
+-- ============================================================================
+CREATE OR REPLACE TABLE silver.vision_detections AS
+WITH parsed AS (
+    SELECT
+        ingest_id,
+        received_at,
+        topic,
+        ingestion_source,
+        COALESCE(json_extract_string(payload_json, '$.schema_version'), 'unknown') AS schema_version,
+        COALESCE(json_extract_string(payload_json, '$.location'), split_part(topic, '/', 2)) AS location,
+        COALESCE(json_extract_string(payload_json, '$.device_id'), split_part(topic, '/', 3)) AS device_id,
+        TRY_CAST(json_extract_string(payload_json, '$.sequence_id') AS BIGINT) AS sequence_id,
+        TRY_CAST(json_extract_string(payload_json, '$.utc_iso8601') AS TIMESTAMPTZ) AS device_utc_ts,
+        TRY_CAST(json_extract_string(payload_json, '$.epoch_s') AS BIGINT) AS epoch_s,
+        COALESCE(json_extract_string(payload_json, '$.trigger_source_device'), 'unknown') AS trigger_source_device,
+        COALESCE(json_extract_string(payload_json, '$.trigger_event'), 'UNKNOWN') AS trigger_event,
+        TRY_CAST(json_extract_string(payload_json, '$.trigger_ts') AS TIMESTAMPTZ) AS trigger_ts,
+        COALESCE(json_extract_string(payload_json, '$.camera_sensor'), 'UNKNOWN') AS camera_sensor,
+        TRY_CAST(json_extract_string(payload_json, '$.image_width') AS INTEGER) AS image_width,
+        TRY_CAST(json_extract_string(payload_json, '$.image_height') AS INTEGER) AS image_height,
+        TRY_CAST(json_extract_string(payload_json, '$.jpeg_bytes') AS INTEGER) AS jpeg_bytes,
+        TRY_CAST(json_extract_string(payload_json, '$.camera_capture_ms') AS DOUBLE) AS camera_capture_ms,
+        TRY_CAST(json_extract_string(payload_json, '$.http_fetch_ms') AS DOUBLE) AS http_fetch_ms,
+        TRY_CAST(json_extract_string(payload_json, '$.inference_ms') AS DOUBLE) AS inference_ms,
+        TRY_CAST(json_extract_string(payload_json, '$.total_latency_ms') AS DOUBLE) AS total_latency_ms,
+        COALESCE(json_extract_string(payload_json, '$.model'), 'unknown') AS model,
+        COALESCE(json_extract_string(payload_json, '$.device_backend'), 'unknown') AS device_backend,
+        TRY_CAST(json_extract_string(payload_json, '$.conf_threshold') AS DOUBLE) AS conf_threshold,
+        COALESCE(TRY_CAST(json_extract_string(payload_json, '$.person_detected') AS BOOLEAN), FALSE) AS person_detected,
+        COALESCE(TRY_CAST(json_extract_string(payload_json, '$.person_count') AS INTEGER), 0) AS person_count,
+        COALESCE(TRY_CAST(json_extract_string(payload_json, '$.object_count') AS INTEGER), 0) AS object_count,
+        TRY_CAST(json_extract_string(payload_json, '$.max_person_conf') AS DOUBLE) AS max_person_conf,
+        COALESCE(
+            CAST(json_extract(payload_json, '$.detected_classes') AS VARCHAR[]),
+            CAST([] AS VARCHAR[])
+        ) AS detected_classes,
+        list_filter(
+            COALESCE(CAST(json_extract(payload_json, '$.detections') AS JSON[]), CAST([] AS JSON[])),
+            lambda d: json_extract_string(d, '$.class') = 'person'
+        ) AS person_detections_arr,
+        json_extract_string(payload_json, '$.detections') AS detections_json
+    FROM bronze.mqtt_raw
+    WHERE json_valid(payload_json)
+      AND topic LIKE '%/vision'
+),
+resolved AS (
+    SELECT
+        *,
+        CASE
+            WHEN device_utc_ts IS NOT NULL AND COALESCE(epoch_s, 0) >= 1700000000
+                THEN device_utc_ts
+            ELSE received_at
+        END AS event_ts,
+        CASE
+            WHEN device_utc_ts IS NOT NULL AND COALESCE(epoch_s, 0) >= 1700000000
+                THEN 'worker_utc'
+            ELSE 'broker_received_at'
+        END AS ts_source,
+        CASE
+            WHEN len(person_detections_arr) > 0
+                THEN TRY_CAST(json_extract_string(person_detections_arr[1], '$.cx') AS DOUBLE)
+            ELSE NULL
+        END AS primary_person_cx,
+        CASE
+            WHEN len(person_detections_arr) > 0
+                THEN TRY_CAST(json_extract_string(person_detections_arr[1], '$.cy') AS DOUBLE)
+            ELSE NULL
+        END AS primary_person_cy
+    FROM parsed
+),
+dedup AS (
+    SELECT
+        *,
+        ROW_NUMBER() OVER (
+            PARTITION BY location, device_id, date_trunc('second', event_ts), COALESCE(sequence_id, -1), trigger_event
+            ORDER BY received_at ASC, ingest_id ASC
+        ) AS rn
+    FROM resolved
+)
+SELECT
+    ingest_id,
+    schema_version,
+    location,
+    device_id,
+    event_ts,
+    received_at,
+    ts_source,
+    sequence_id,
+    trigger_source_device,
+    trigger_event,
+    trigger_ts,
+    camera_sensor,
+    image_width,
+    image_height,
+    jpeg_bytes,
+    camera_capture_ms,
+    http_fetch_ms,
+    inference_ms,
+    total_latency_ms,
+    model,
+    device_backend,
+    conf_threshold,
+    person_detected,
+    person_count,
+    object_count,
+    max_person_conf,
+    detected_classes,
+    primary_person_cx,
+    primary_person_cy,
+    detections_json,
+    ingestion_source
+FROM dedup
+WHERE rn = 1
+ORDER BY location, device_id, event_ts;
+
+-- ============================================================================
 -- GOLD 1: 1-Minute Activity Windows (Multi-Node & Future-CSI Ready)
 -- ============================================================================
 CREATE OR REPLACE TABLE gold.activity_1m AS
@@ -556,6 +673,23 @@ agg AS (
         ROUND(MAX(light_lux) - MIN(light_lux), 1) AS lux_range
     FROM numbered
     GROUP BY location, device_id, session_id
+),
+with_vision AS (
+    SELECT
+        a.*,
+        COUNT(v.ingest_id) AS vision_checks,
+        COALESCE(BOOL_OR(v.person_detected), FALSE) AS vision_person_confirmed,
+        COALESCE(MAX(v.person_count), 0) AS vision_max_person_count,
+        ROUND(MAX(v.max_person_conf), 3) AS vision_max_person_conf
+    FROM agg a
+    LEFT JOIN silver.vision_detections v
+      ON v.location = a.location
+     AND v.event_ts BETWEEN a.session_start - INTERVAL '2 SECONDS'
+                        AND a.session_end + INTERVAL '10 SECONDS'
+    GROUP BY
+        a.location, a.device_id, a.session_id, a.session_start, a.session_end,
+        a.duration_s, a.active_packet_count, a.has_pir, a.has_ultrasonic,
+        a.has_acoustic, a.has_lux, a.min_distance_cm, a.peak_sound_raw, a.lux_range
 )
 SELECT
     location,
@@ -565,18 +699,21 @@ SELECT
     session_end,
     duration_s,
     active_packet_count,
-    (CAST(has_pir AS INTEGER) + CAST(has_ultrasonic AS INTEGER) + CAST(has_acoustic AS INTEGER) + CAST(has_lux AS INTEGER)) AS modality_count,
+    (CAST(has_pir AS INTEGER) + CAST(has_ultrasonic AS INTEGER) + CAST(has_acoustic AS INTEGER)
+     + CAST(has_lux AS INTEGER) + CAST(vision_person_confirmed AS INTEGER)) AS modality_count,
     list_filter(
         [
             CASE WHEN has_pir THEN 'pir' END,
             CASE WHEN has_ultrasonic THEN 'ultrasonic' END,
             CASE WHEN has_acoustic THEN 'acoustic' END,
-            CASE WHEN has_lux THEN 'lux' END
+            CASE WHEN has_lux THEN 'lux' END,
+            CASE WHEN vision_person_confirmed THEN 'cam_yolo' END
         ],
         lambda x: x IS NOT NULL
     ) AS evidence_sources,
     CASE
-        WHEN (CAST(has_pir AS INTEGER) + CAST(has_ultrasonic AS INTEGER) + CAST(has_acoustic AS INTEGER) + CAST(has_lux AS INTEGER)) >= 2
+        WHEN (CAST(has_pir AS INTEGER) + CAST(has_ultrasonic AS INTEGER) + CAST(has_acoustic AS INTEGER)
+              + CAST(has_lux AS INTEGER) + CAST(vision_person_confirmed AS INTEGER)) >= 2
             THEN 'CONFIRMED_MULTIMODAL'
         WHEN has_pir THEN 'ACTIVE_MOTION'
         WHEN has_ultrasonic THEN 'STATIONARY_NEAR'
@@ -585,8 +722,12 @@ SELECT
     END AS session_class,
     min_distance_cm,
     peak_sound_raw,
-    lux_range
-FROM agg
+    lux_range,
+    vision_checks,
+    vision_person_confirmed,
+    vision_max_person_count,
+    vision_max_person_conf
+FROM with_vision
 ORDER BY location, device_id, session_start;
 
 -- ============================================================================
@@ -684,6 +825,24 @@ run_summary AS (
         FIRST(distance_filter_tag ORDER BY sort_ts) AS trigger_distance_tag
     FROM run_groups
     GROUP BY location, device_id, run_id
+),
+run_with_vision AS (
+    SELECT
+        r.*,
+        COUNT(v.ingest_id) AS vision_checks,
+        COALESCE(BOOL_OR(v.person_detected), FALSE) AS vision_person_confirmed,
+        COALESCE(MAX(v.person_count), 0) AS vision_person_count,
+        ROUND(MAX(v.max_person_conf), 3) AS vision_max_person_conf
+    FROM run_summary r
+    LEFT JOIN silver.vision_detections v
+      ON v.location = r.location
+     AND v.event_ts BETWEEN r.transition_ts - INTERVAL '2 SECONDS'
+                        AND r.transition_ts + INTERVAL '10 SECONDS'
+    GROUP BY
+        r.location, r.device_id, r.run_id, r.to_zone, r.transition_ts,
+        r.run_start_ts, r.run_end_ts, r.dwell_s, r.from_zone,
+        r.distance_before_cm, r.distance_after_cm, r.light_lux, r.lux_delta_5s,
+        r.pir_involved, r.acoustic_involved, r.trigger_distance_tag
 )
 SELECT
     location,
@@ -704,11 +863,16 @@ SELECT
                    OR to_zone IN ('NEAR_ZONE_ACTIVE', 'NEAR_ZONE_STATIONARY', 'APPROACHING', 'DEPARTING')
                  THEN 'ultrasonic' END,
             CASE WHEN acoustic_involved THEN 'acoustic' END,
-            CASE WHEN to_zone = 'LIGHTS_OFF_EXIT' THEN 'lux' END
+            CASE WHEN to_zone = 'LIGHTS_OFF_EXIT' THEN 'lux' END,
+            CASE WHEN vision_person_confirmed THEN 'cam_yolo' END
         ],
         lambda x: x IS NOT NULL
-    ) AS evidence_sources
-FROM run_summary
+    ) AS evidence_sources,
+    vision_checks,
+    vision_person_confirmed,
+    vision_person_count,
+    vision_max_person_conf
+FROM run_with_vision
 WHERE from_zone IS NOT NULL
 ORDER BY location, device_id, transition_ts;
 
@@ -809,3 +973,30 @@ FULL OUTER JOIN lwt_hourly l
  AND t.device_id = l.device_id
  AND t.hour_start = l.hour_start
 ORDER BY location, device_id, hour_start;
+
+-- ============================================================================
+-- GOLD 6: Vision Trigger Accuracy & Latency Summary (Phase 4 Ground-Truth Audit)
+-- ============================================================================
+CREATE OR REPLACE TABLE gold.vision_trigger_accuracy AS
+SELECT
+    location,
+    device_id,
+    trigger_source_device,
+    trigger_event,
+    COUNT(*) AS total_snapshots,
+    COUNT(*) FILTER (WHERE person_detected) AS person_confirmed_snapshots,
+    COUNT(*) FILTER (WHERE NOT person_detected) AS empty_snapshots,
+    ROUND(100.0 * COUNT(*) FILTER (WHERE person_detected) / NULLIF(COUNT(*), 0), 1)
+        AS person_confirmation_rate_pct,
+    ROUND(AVG(person_count), 2) AS avg_person_count,
+    MAX(person_count) AS max_person_count,
+    ROUND(AVG(max_person_conf) FILTER (WHERE person_detected), 3) AS avg_person_conf,
+    ROUND(MEDIAN(camera_capture_ms), 1) AS capture_p50_ms,
+    ROUND(MEDIAN(inference_ms), 1) AS inference_p50_ms,
+    ROUND(MEDIAN(total_latency_ms), 1) AS total_latency_p50_ms,
+    ROUND(QUANTILE_CONT(total_latency_ms, 0.95), 1) AS total_latency_p95_ms,
+    MIN(event_ts) AS first_seen_ts,
+    MAX(event_ts) AS last_seen_ts
+FROM silver.vision_detections
+GROUP BY location, device_id, trigger_source_device, trigger_event
+ORDER BY location, device_id, total_snapshots DESC, trigger_event;
