@@ -70,12 +70,15 @@ def rebuild_medallion(db_path: pathlib.Path = DEFAULT_DB_PATH) -> dict[str, int]
             "silver.device_status",
             "silver.sensor_readings",
             "silver.vision_detections",
+            "silver.csi_readings",
             "gold.activity_1m",
             "gold.occupancy_sessions",
             "gold.zone_transitions",
             "gold.false_alarm_breakdown",
             "gold.device_health_hourly",
             "gold.vision_trigger_accuracy",
+            "gold.csi_activity_1m",
+            "gold.room_presence_1m",
         ]
         counts: dict[str, int] = {}
         for tbl in tables:
@@ -118,8 +121,17 @@ def fetch_quality_snapshot(db_path: pathlib.Path = DEFAULT_DB_PATH) -> dict[str,
             FROM gold.false_alarm_breakdown
             """
         ).fetchone()
+        csi_tags = con.execute(
+            """
+            SELECT csi_geometry_tag, COUNT(*) AS n
+            FROM silver.csi_readings
+            GROUP BY csi_geometry_tag
+            ORDER BY n DESC
+            """
+        ).fetchall()
         return {
             "distance_filter_tags": dict(dist_tags),
+            "csi_geometry_tags": dict(csi_tags),
             "session_classes": [(r[0], int(r[1]), float(r[2] or 0.0)) for r in sessions],
             "false_alarm_totals": {
                 "total_raw_events": int(false_alarms[0]),
@@ -157,6 +169,11 @@ def main() -> None:
     print("\nSilver ultrasonic filter breakdown:")
     for tag, cnt in snap["distance_filter_tags"].items():
         print(f"  {tag:<28} {cnt:>8}")
+
+    if snap.get("csi_geometry_tags"):
+        print("\nSilver Wi-Fi CSI geometry breakdown:")
+        for tag, cnt in snap["csi_geometry_tags"].items():
+            print(f"  {tag:<28} {cnt:>8}")
 
     print("\nGold occupancy sessions:")
     for cls, cnt, dur in snap["session_classes"]:

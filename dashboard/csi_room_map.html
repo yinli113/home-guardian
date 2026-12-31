@@ -1,0 +1,1036 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>TillYes Home Guardian — Real-Time Multi-Room Movement &amp; Fresnel CSI Map</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+
+      --bg-light: #f1f5f9;
+      --bg-dark: #060b16;
+      --card-light: #ffffff;
+      --card-dark: #0f172a;
+      --border-light: #cbd5e1;
+      --border-dark: #1e293b;
+      --subtle-light: #e2e8f0;
+      --subtle-dark: #1e293b;
+      --fg-light: #0f172a;
+      --fg-dark: #f1f5f9;
+      --muted-light: #475569;
+      --muted-dark: #94a3b8;
+      --accent-light: #0284c7;
+      --accent-dark: #38bdf8;
+      --scroll-thumb-light: #94a3b8;
+      --scroll-thumb-dark: #475569;
+      --scroll-track-light: #e2e8f0;
+      --scroll-track-dark: #0f172a;
+
+      --bg: var(--bg-light);
+      --card: var(--card-light);
+      --border: var(--border-light);
+      --subtle: var(--subtle-light);
+      --fg: var(--fg-light);
+      --muted: var(--muted-light);
+      --accent: var(--accent-light);
+      --scroll-thumb: var(--scroll-thumb-light);
+      --scroll-track: var(--scroll-track-light);
+
+      @media (prefers-color-scheme: dark) {
+        --bg: var(--bg-dark);
+        --card: var(--card-dark);
+        --border: var(--border-dark);
+        --subtle: var(--subtle-dark);
+        --fg: var(--fg-dark);
+        --muted: var(--muted-dark);
+        --accent: var(--accent-dark);
+        --scroll-thumb: var(--scroll-thumb-dark);
+        --scroll-track: var(--scroll-track-dark);
+      }
+
+      @supports (color: light-dark(white, black)) {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --card: light-dark(var(--card-light), var(--card-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --subtle: light-dark(var(--subtle-light), var(--subtle-dark));
+        --fg: light-dark(var(--fg-light), var(--fg-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --accent: light-dark(var(--accent-light), var(--accent-dark));
+        --scroll-thumb: light-dark(var(--scroll-thumb-light), var(--scroll-thumb-dark));
+        --scroll-track: light-dark(var(--scroll-track-light), var(--scroll-track-dark));
+      }
+
+      accent-color: var(--accent);
+      scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.4;
+    }
+
+    .wrap {
+      max-width: 1380px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .title-group { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    h1 { margin: 0; font-size: 1.04rem; font-weight: 800; letter-spacing: -0.01em; }
+    h2 { margin: 0 0 8px 0; font-size: 0.85rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+    .muted { color: var(--muted); font-size: 0.78rem; }
+
+    .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--fg);
+      padding: 6px 11px;
+      border-radius: 8px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 140ms ease, background-color 140ms ease;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .btn-primary { background: var(--accent); color: #ffffff; border-color: var(--accent); }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      font-size: 0.74rem;
+      font-weight: 700;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      display: inline-block;
+      background: #94a3b8;
+    }
+    .dot-live {
+      background: #10b981;
+      @media (prefers-reduced-motion: no-preference) {
+        animation: gentle-blink 1.8s ease-in-out infinite;
+      }
+    }
+    .dot-warn { background: #f59e0b; }
+    .dot-alert { background: #ef4444; }
+    .dot-cyan { background: #06b6d4; }
+
+    @keyframes gentle-blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+
+    .main-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.85fr) minmax(310px, 1fr);
+      gap: 12px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .main-grid { grid-template-columns: 1fr; }
+    }
+
+    .map-stage {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 10 / 6.8;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    #floorplanCanvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: grab;
+      touch-action: none;
+    }
+    #floorplanCanvas.dragging { cursor: grabbing; }
+
+    .map-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+      font-size: 0.76rem;
+      color: var(--muted);
+    }
+    .legend { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+
+    .side-stack { display: flex; flex-direction: column; gap: 10px; }
+
+    .status-banner {
+      border-radius: 10px;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      background: var(--subtle);
+      transition: border-color 180ms ease, background-color 180ms ease;
+    }
+    .status-banner.state-alert { border-color: #ef4444; }
+    .status-banner.state-motion { border-color: #f59e0b; }
+    .status-banner.state-stationary { border-color: #06b6d4; }
+    .status-banner.state-quiet { border-color: #10b981; }
+
+    .zone-title { font-size: 1.25rem; font-weight: 800; margin: 2px 0 4px 0; }
+    .evidence-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .ev-tag {
+      font-size: 0.7rem;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--card);
+      border: 1px solid var(--border);
+    }
+
+    .room-cards { display: flex; flex-direction: column; gap: 8px; }
+    .room-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 11px;
+      background: var(--card);
+      transition: border-color 160ms ease;
+    }
+    .room-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .room-name { font-weight: 800; font-size: 0.88rem; display: flex; align-items: center; gap: 6px; }
+    .room-metrics {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      margin-top: 6px;
+      font-size: 0.75rem;
+    }
+    .metric-box { background: var(--subtle); border-radius: 6px; padding: 4px 7px; }
+    .metric-lbl { font-size: 0.66rem; color: var(--muted); display: block; }
+    .metric-val { font-weight: 700; font-size: 0.82rem; }
+
+    .feed-list {
+      max-height: 215px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 0.76rem;
+    }
+    .feed-row {
+      display: flex;
+      gap: 8px;
+      align-items: baseline;
+      padding: 4px 7px;
+      border-radius: 6px;
+      background: var(--subtle);
+    }
+    .feed-badge {
+      font-size: 0.66rem;
+      font-weight: 800;
+      padding: 1px 6px;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+    .badge-move { background: #3b82f6; color: #fff; }
+    .badge-alert { background: #ef4444; color: #fff; }
+    .badge-warn { background: #f59e0b; color: #111; }
+    .badge-good { background: #10b981; color: #fff; }
+    .badge-info { background: #475569; color: #fff; }
+
+    .spark-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 820px) {
+      .spark-grid { grid-template-columns: 1fr; }
+    }
+    .spark-canvas {
+      width: 100%;
+      height: 155px;
+      display: block;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="card topbar">
+      <div class="title-group">
+        <h1>TillYes Home Guardian — Real-Time Movement &amp; Wi-Fi CSI Map</h1>
+        <span class="pill" id="connPill"><span class="dot" id="connDot"></span><span id="connText">Connecting…</span></span>
+        <span class="pill mono" id="clockPill">--:--:--</span>
+      </div>
+      <div class="controls">
+        <button class="btn btn-primary" id="pauseBtn" type="button">Pause</button>
+        <button class="btn" id="recalBtn" type="button">Recalibrate Quiet Baseline</button>
+        <button class="btn" id="resetLayoutBtn" type="button">Reset Layout</button>
+      </div>
+    </header>
+
+    <div class="main-grid">
+      <section class="card">
+        <h2>Live 2D Floorplan &amp; Fresnel Zone RF Links (Sub-Second 4 Hz MQTT)</h2>
+        <div class="map-stage">
+          <canvas id="floorplanCanvas" aria-label="Real-time multi-room floorplan showing estimated person movement across living room, bedroom, and bathroom"></canvas>
+        </div>
+        <div class="map-footer">
+          <div class="legend">
+            <span class="legend-item"><span class="dot dot-alert"></span>Direct LOS Crossing</span>
+            <span class="legend-item"><span class="dot dot-warn"></span>Off-Axis Multipath / PIR</span>
+            <span class="legend-item"><span class="dot dot-cyan"></span>Stationary Presence</span>
+            <span class="legend-item"><span class="dot dot-live"></span>Quiet Link</span>
+          </div>
+          <span>Tip: Drag Router / Node icons to match your real room layout</span>
+        </div>
+      </section>
+
+      <aside class="side-stack">
+        <div class="status-banner state-quiet" id="statusBanner" aria-live="polite">
+          <div class="muted">ESTIMATED PERSON LOCATION</div>
+          <div class="zone-title" id="zoneTitle">Waiting for live packets…</div>
+          <div class="muted mono" id="zoneSub">Weighted multimodal fusion (Living Room + Bedroom CSI + Bathroom CSI)</div>
+          <div class="evidence-row" id="evidenceRow"></div>
+        </div>
+
+        <div class="room-cards">
+          <div class="room-card" id="cardLiving">
+            <div class="room-head">
+              <span class="room-name"><span class="dot" id="dotLiving"></span>Living Room (sensor01 + cam01)</span>
+              <span class="pill mono" id="tagLiving">QUIET</span>
+            </div>
+            <div class="room-metrics mono">
+              <div class="metric-box"><span class="metric-lbl">PIR / Dist</span><span class="metric-val" id="lrPirDist">--</span></div>
+              <div class="metric-box"><span class="metric-lbl">Light / Mic</span><span class="metric-val" id="lrLuxMic">--</span></div>
+              <div class="metric-box"><span class="metric-lbl">YOLO / RSSI</span><span class="metric-val" id="lrYoloRssi">--</span></div>
+            </div>
+          </div>
+
+          <div class="room-card" id="cardBedroom">
+            <div class="room-head">
+              <span class="room-name"><span class="dot" id="dotBedroom"></span>Bedroom (csi01 · ESP32-S3)</span>
+              <span class="pill mono" id="tagBedroom">WAITING</span>
+            </div>
+            <div class="room-metrics mono">
+              <div class="metric-box"><span class="metric-lbl">instant_z / static_z</span><span class="metric-val" id="bedZ">--</span></div>
+              <div class="metric-box"><span class="metric-lbl">RSSI (dev)</span><span class="metric-val" id="bedRssi">--</span></div>
+              <div class="metric-box"><span class="metric-lbl">RF Rate / Std</span><span class="metric-val" id="bedFps">--</span></div>
+            </div>
+          </div>
+
+          <div class="room-card" id="cardBathroom">
+            <div class="room-head">
+              <span class="room-name"><span class="dot" id="dotBathroom"></span>Bathroom (csi02 · Feather V2)</span>
+              <span class="pill mono" id="tagBathroom">WAITING</span>
+            </div>
+            <div class="room-metrics mono">
+              <div class="metric-box"><span class="metric-lbl">instant_z / static_z</span><span class="metric-val" id="bathZ">--</span></div>
+              <div class="metric-box"><span class="metric-lbl">RSSI (dev)</span><span class="metric-val" id="bathRssi">--</span></div>
+              <div class="metric-box"><span class="metric-lbl">RF Rate / Std</span><span class="metric-val" id="bathFps">--</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Live Movement &amp; Event Trail</h2>
+          <div class="feed-list mono" id="feedList"></div>
+        </div>
+      </aside>
+    </div>
+
+    <section class="spark-grid">
+      <div class="card">
+        <h2>Bedroom Link (csi01) — Live Robust Z-Score &amp; RSSI</h2>
+        <canvas class="spark-canvas" id="sparkBedroom"></canvas>
+      </div>
+      <div class="card">
+        <h2>Bathroom Link (csi02) — Live Robust Z-Score &amp; RSSI</h2>
+        <canvas class="spark-canvas" id="sparkBathroom"></canvas>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (() => {
+      // Normalized world coordinates: 0..10 (X) by 0..6.8 (Y)
+      const WORLD_W = 10.0;
+      const WORLD_H = 6.8;
+      const LAYOUT_KEY = "tillyes_room_map_nodes_v1";
+
+      const DEFAULT_NODES = {
+        router:   { x: 5.0, y: 5.35, label: "Wi-Fi Router", sub: "2.4 GHz TX" },
+        sensor01: { x: 3.1, y: 5.05, label: "sensor01",     sub: "PIR + Sonar" },
+        cam01:    { x: 6.9, y: 5.05, label: "cam01",        sub: "YOLO Cam" },
+        csi01:    { x: 1.7, y: 1.55, label: "csi01",        sub: "Bedroom S3" },
+        csi02:    { x: 8.3, y: 1.55, label: "csi02",        sub: "Bathroom V2" }
+      };
+
+      function loadNodes() {
+        try {
+          const saved = JSON.parse(localStorage.getItem(LAYOUT_KEY) || "null");
+          if (saved && saved.router && saved.csi01 && saved.csi02) return saved;
+        } catch (_) {}
+        return JSON.parse(JSON.stringify(DEFAULT_NODES));
+      }
+
+      let nodes = loadNodes();
+      let latestState = null;
+      let paused = false;
+      let dragKey = null;
+
+      // Smooth 60fps interpolated visual cursor
+      let renderPos = { x: 5.0, y: 5.0, r: 1.2, ready: false };
+
+      // Reactive system dark mode & reduced motion queries (per modern-web-guidance)
+      const darkMQ = window.matchMedia("(prefers-color-scheme: dark)");
+      const reduceMotionMQ = window.matchMedia("(prefers-reduced-motion: reduce)");
+      let isDark = darkMQ.matches;
+      let reducedMotion = reduceMotionMQ.matches;
+      darkMQ.addEventListener("change", (e) => { isDark = e.matches; drawAll(performance.now()); });
+      reduceMotionMQ.addEventListener("change", (e) => { reducedMotion = e.matches; });
+
+      const floorCanvas = document.getElementById("floorplanCanvas");
+      const fctx = floorCanvas.getContext("2d");
+      const sparkBedCanvas = document.getElementById("sparkBedroom");
+      const sparkBathCanvas = document.getElementById("sparkBathroom");
+
+      const pauseBtn = document.getElementById("pauseBtn");
+      pauseBtn.addEventListener("click", () => {
+        paused = !paused;
+        pauseBtn.textContent = paused ? "Resume" : "Pause";
+      });
+
+      document.getElementById("recalBtn").addEventListener("click", () => {
+        fetch("/api/recalibrate", { method: "POST" }).catch(() => {});
+      });
+      document.getElementById("resetLayoutBtn").addEventListener("click", () => {
+        nodes = JSON.parse(JSON.stringify(DEFAULT_NODES));
+        try { localStorage.removeItem(LAYOUT_KEY); } catch (_) {}
+      });
+
+      function resizeCanvas(c) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const rect = c.getBoundingClientRect();
+        const w = Math.max(200, Math.round(rect.width * dpr));
+        const h = Math.max(120, Math.round(rect.height * dpr));
+        if (c.width !== w || c.height !== h) {
+          c.width = w;
+          c.height = h;
+        }
+        return { w: rect.width, h: rect.height, dpr };
+      }
+
+      function worldToPx(wx, wy, w, h) {
+        // Flip Y so y=6.8 is top (Living Room) and y=0 is bottom (Bedroom/Bathroom)
+        return {
+          x: (wx / WORLD_W) * w,
+          y: ((WORLD_H - wy) / WORLD_H) * h
+        };
+      }
+
+      function pxToWorld(px, py, w, h) {
+        return {
+          x: Math.max(0.4, Math.min(WORLD_W - 0.4, (px / w) * WORLD_W)),
+          y: Math.max(0.4, Math.min(WORLD_H - 0.4, WORLD_H - (py / h) * WORLD_H))
+        };
+      }
+
+      // Pointer dragging for floorplan node calibration
+      floorCanvas.addEventListener("pointerdown", (e) => {
+        const rect = floorCanvas.getBoundingClientRect();
+        const px = e.clientX - rect.left;
+        const py = e.clientY - rect.top;
+        for (const [k, n] of Object.entries(nodes)) {
+          const p = worldToPx(n.x, n.y, rect.width, rect.height);
+          if (Math.hypot(px - p.x, py - p.y) < 24) {
+            dragKey = k;
+            floorCanvas.classList.add("dragging");
+            floorCanvas.setPointerCapture(e.pointerId);
+            break;
+          }
+        }
+      });
+
+      floorCanvas.addEventListener("pointermove", (e) => {
+        if (!dragKey) return;
+        const rect = floorCanvas.getBoundingClientRect();
+        const wpos = pxToWorld(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height);
+        nodes[dragKey].x = Number(wpos.x.toFixed(2));
+        nodes[dragKey].y = Number(wpos.y.toFixed(2));
+      });
+
+      function endDrag(e) {
+        if (!dragKey) return;
+        dragKey = null;
+        floorCanvas.classList.remove("dragging");
+        try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(nodes)); } catch (_) {}
+        if (e && floorCanvas.hasPointerCapture(e.pointerId)) {
+          floorCanvas.releasePointerCapture(e.pointerId);
+        }
+      }
+      floorCanvas.addEventListener("pointerup", endDrag);
+      floorCanvas.addEventListener("pointercancel", endDrag);
+
+      function geomColor(tag) {
+        switch (tag) {
+          case "DIRECT_LOS_CROSSING": return { stroke: "#ef4444", fill: "rgba(239, 68, 68, 0.24)", text: "DIRECT LOS" };
+          case "OFF_AXIS_MULTIPATH":  return { stroke: "#f59e0b", fill: "rgba(245, 158, 11, 0.22)", text: "OFF-AXIS" };
+          case "STATIONARY_PRESENCE": return { stroke: "#06b6d4", fill: "rgba(6, 182, 212, 0.20)", text: "STATIONARY" };
+          case "WARMUP":              return { stroke: "#a855f7", fill: "rgba(168, 85, 247, 0.14)", text: "WARMUP" };
+          case "QUIET":               return { stroke: "#10b981", fill: "rgba(16, 185, 129, 0.10)", text: "QUIET" };
+          default:                    return { stroke: "#64748b", fill: "rgba(100, 116, 139, 0.08)", text: "NO RF" };
+        }
+      }
+
+      function computeClientAnchor(state) {
+        // Map disambiguated server weights onto the user's current (possibly dragged) node coordinates
+        const tr = state.tracker;
+        const wLr = tr.weights.livingroom || 0;
+        const wBed = tr.weights.bedroom || 0;
+        const wBath = tr.weights.bathroom || 0;
+        const total = wLr + wBed + wBath;
+        if (total < 0.65) return null;
+
+        const lrNear = state.sensor01 && state.sensor01.is_near_zone;
+        let lrX = lrNear ? nodes.sensor01.x + 0.55 : nodes.router.x;
+        let lrY = lrNear ? nodes.sensor01.y - 0.15 : nodes.router.y - 0.55;
+        if (tr.disambiguation === "shared_router_apex") {
+          lrX = nodes.router.x;
+          lrY = nodes.router.y - 0.55;
+        }
+
+        const bed = state.csi["bedroom/csi01"];
+        const bedLos = bed && bed.geometry_tag === "DIRECT_LOS_CROSSING";
+        const bedX = bedLos ? (nodes.router.x + nodes.csi01.x) * 0.5 : nodes.csi01.x + (nodes.router.x - nodes.csi01.x) * 0.22;
+        const bedY = bedLos ? (nodes.router.y + nodes.csi01.y) * 0.5 : nodes.csi01.y + (nodes.router.y - nodes.csi01.y) * 0.22;
+
+        const bath = state.csi["bathroom/csi02"];
+        const bathLos = bath && bath.geometry_tag === "DIRECT_LOS_CROSSING";
+        const bathX = bathLos ? (nodes.router.x + nodes.csi02.x) * 0.5 : nodes.csi02.x + (nodes.router.x - nodes.csi02.x) * 0.22;
+        const bathY = bathLos ? (nodes.router.y + nodes.csi02.y) * 0.5 : nodes.csi02.y + (nodes.router.y - nodes.csi02.y) * 0.22;
+
+        return {
+          x: (wLr * lrX + wBed * bedX + wBath * bathX) / total,
+          y: (wLr * lrY + wBed * bedY + wBath * bathY) / total,
+          r: tr.uncertainty_r || 1.1
+        };
+      }
+
+      function drawFloorplan(nowMs) {
+        const { w, h, dpr } = resizeCanvas(floorCanvas);
+        fctx.save();
+        fctx.scale(dpr, dpr);
+
+        const bg = isDark ? "#081020" : "#f8fafc";
+        const gridCol = isDark ? "rgba(148, 163, 184, 0.08)" : "rgba(15, 23, 42, 0.06)";
+        const wallCol = isDark ? "#334155" : "#94a3b8";
+        const roomFill = isDark ? "rgba(15, 23, 42, 0.72)" : "rgba(255, 255, 255, 0.84)";
+        const labelCol = isDark ? "#cbd5e1" : "#334155";
+        const subCol = isDark ? "#94a3b8" : "#64748b";
+
+        fctx.fillStyle = bg;
+        fctx.fillRect(0, 0, w, h);
+
+        // Subtle architectural grid
+        fctx.strokeStyle = gridCol;
+        fctx.lineWidth = 1;
+        for (let gx = 1; gx < WORLD_W; gx += 1) {
+          const p = worldToPx(gx, 0, w, h);
+          fctx.beginPath(); fctx.moveTo(p.x, 0); fctx.lineTo(p.x, h); fctx.stroke();
+        }
+        for (let gy = 1; gy < WORLD_H; gy += 1) {
+          const p = worldToPx(0, gy, w, h);
+          fctx.beginPath(); fctx.moveTo(0, p.y); fctx.lineTo(w, p.y); fctx.stroke();
+        }
+
+        const bed = latestState ? latestState.csi["bedroom/csi01"] : null;
+        const bath = latestState ? latestState.csi["bathroom/csi02"] : null;
+        const s01 = latestState ? latestState.sensor01 : null;
+
+        // Draw 3 rooms: ONLY highlight a room's interior when disambiguated tracker.active_room
+        // actually resolves to that room (Fresnel beam ellipses still show raw RF link crossings!)
+        const activeRoom = latestState ? latestState.tracker.active_room : "quiet";
+        const rooms = [
+          {
+            id: "livingroom", x0: 1.8, y0: 3.9, x1: 8.2, y1: 6.5, title: "LIVING ROOM",
+            activeCol: activeRoom === "livingroom" ? "rgba(249, 115, 22, 0.14)" : roomFill,
+            border: activeRoom === "livingroom" ? "#f97316" : wallCol
+          },
+          {
+            id: "bedroom", x0: 0.35, y0: 0.35, x1: 4.75, y1: 3.55, title: "BEDROOM",
+            activeCol: (activeRoom === "bedroom" && bed) ? geomColor(bed.geometry_tag).fill : roomFill,
+            border: (activeRoom === "bedroom" && bed) ? geomColor(bed.geometry_tag).stroke : wallCol
+          },
+          {
+            id: "bathroom", x0: 5.25, y0: 0.35, x1: 9.65, y1: 3.55, title: "BATHROOM",
+            activeCol: (activeRoom === "bathroom" && bath) ? geomColor(bath.geometry_tag).fill : roomFill,
+            border: (activeRoom === "bathroom" && bath) ? geomColor(bath.geometry_tag).stroke : wallCol
+          }
+        ];
+
+        for (const r of rooms) {
+          const tl = worldToPx(r.x0, r.y1, w, h);
+          const br = worldToPx(r.x1, r.y0, w, h);
+          fctx.fillStyle = r.activeCol;
+          fctx.strokeStyle = r.border;
+          fctx.lineWidth = 2.2;
+          fctx.beginPath();
+          fctx.roundRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y, 12);
+          fctx.fill();
+          fctx.stroke();
+
+          fctx.fillStyle = labelCol;
+          fctx.font = "700 12px -apple-system, BlinkMacSystemFont, sans-serif";
+          fctx.textAlign = "left";
+          fctx.fillText(r.title, tl.x + 12, tl.y + 20);
+        }
+
+        // Hallway / doorway labels
+        fctx.fillStyle = subCol;
+        fctx.font = "600 10px ui-monospace, monospace";
+        fctx.textAlign = "center";
+        const dw1 = worldToPx(3.35, 3.72, w, h);
+        const dw2 = worldToPx(6.65, 3.72, w, h);
+        fctx.fillText("BEDROOM DOORWAY", dw1.x, dw1.y + 3);
+        fctx.fillText("BATHROOM DOORWAY", dw2.x, dw2.y + 3);
+
+        // Draw Fresnel Ellipsoid RF links (Router -> csi01, Router -> csi02)
+        const rPx = worldToPx(nodes.router.x, nodes.router.y, w, h);
+        const links = [
+          { node: nodes.csi01, data: bed, name: "Router → csi01" },
+          { node: nodes.csi02, data: bath, name: "Router → csi02" }
+        ];
+
+        const pulsePhase = reducedMotion ? 0.5 : (0.5 + 0.5 * Math.sin(nowMs * 0.0038)); // ~0.6 Hz (< 3 Hz WCAG limit)
+
+        for (const lk of links) {
+          const nPx = worldToPx(lk.node.x, lk.node.y, w, h);
+          const tag = lk.data ? lk.data.geometry_tag : "NO_CSI_FRAMES";
+          const st = geomColor(tag);
+          const energy = lk.data ? (lk.data.energy || 0) : 0;
+
+          const mx = (rPx.x + nPx.x) / 2;
+          const my = (rPx.y + nPx.y) / 2;
+          const dx = nPx.x - rPx.x;
+          const dy = nPx.y - rPx.y;
+          const halfMajor = Math.max(20, Math.hypot(dx, dy) / 2);
+          const angle = Math.atan2(dy, dx);
+          const minorBase = (tag === "DIRECT_LOS_CROSSING" ? 30 : tag === "OFF_AXIS_MULTIPATH" ? 42 : 20);
+          const minor = minorBase + Math.min(20, energy * 2.2) + (energy > 1.5 ? pulsePhase * 5 : 0);
+
+          fctx.save();
+          fctx.translate(mx, my);
+          fctx.rotate(angle);
+          fctx.beginPath();
+          fctx.ellipse(0, 0, halfMajor, minor, 0, 0, Math.PI * 2);
+          fctx.fillStyle = st.fill;
+          fctx.fill();
+          fctx.strokeStyle = st.stroke;
+          fctx.lineWidth = energy > 1.5 ? 2.4 : 1.3;
+          fctx.setLineDash(tag === "NO_CSI_FRAMES" ? [5, 5] : []);
+          fctx.stroke();
+          fctx.restore();
+
+          // Direct LOS centerline
+          fctx.save();
+          fctx.beginPath();
+          fctx.moveTo(rPx.x, rPx.y);
+          fctx.lineTo(nPx.x, nPx.y);
+          fctx.strokeStyle = st.stroke;
+          fctx.lineWidth = tag === "DIRECT_LOS_CROSSING" ? 2.6 : 1.1;
+          fctx.setLineDash([6, 6]);
+          fctx.stroke();
+          fctx.restore();
+
+          // Live z-score badge positioned cleanly inside room area (65% along link, zero label overlap)
+          if (lk.data && lk.data.online) {
+            const bx = rPx.x + dx * 0.65;
+            const by = rPx.y + dy * 0.65;
+            fctx.fillStyle = isDark ? "rgba(15, 23, 42, 0.90)" : "rgba(255, 255, 255, 0.94)";
+            fctx.strokeStyle = st.stroke;
+            fctx.lineWidth = 1.2;
+            const txt = `z=${(lk.data.instant_z || 0).toFixed(1)} · ${lk.data.rssi_dbm ?? "--"} dBm`;
+            fctx.font = "700 10px ui-monospace, monospace";
+            const tw = fctx.measureText(txt).width + 14;
+            fctx.beginPath();
+            fctx.roundRect(bx - tw / 2, by - 10, tw, 20, 6);
+            fctx.fill();
+            fctx.stroke();
+            fctx.fillStyle = isDark ? "#f8fafc" : "#0f172a";
+            fctx.textAlign = "center";
+            fctx.fillText(txt, bx, by + 3.5);
+          }
+        }
+
+        // Ultrasonic cone for sensor01 in Living Room
+        if (s01 && s01.online && s01.distance_cm != null) {
+          const sp = worldToPx(nodes.sensor01.x, nodes.sensor01.y, w, h);
+          const normDist = Math.max(0.25, Math.min(1.0, s01.distance_cm / 240.0));
+          const coneLen = normDist * (w * 0.14);
+          fctx.save();
+          fctx.beginPath();
+          fctx.moveTo(sp.x, sp.y);
+          fctx.arc(sp.x, sp.y, coneLen, -0.35, 0.35);
+          fctx.closePath();
+          fctx.fillStyle = s01.is_near_zone ? "rgba(249, 115, 22, 0.25)" : "rgba(56, 189, 248, 0.14)";
+          fctx.fill();
+          fctx.strokeStyle = s01.is_near_zone ? "#f97316" : "#38bdf8";
+          fctx.lineWidth = 1.2;
+          fctx.stroke();
+          fctx.restore();
+        }
+
+        // Draw estimated moving person blob + uncertainty halo (no fake diagonal wall-cutting trail)
+        if (latestState && renderPos.ready) {
+          const pp = worldToPx(renderPos.x, renderPos.y, w, h);
+          const active = latestState.tracker.active;
+          const zone = latestState.tracker.zone || "";
+          const blobColor = !active
+            ? "#64748b"
+            : zone.includes("Direct LOS")
+              ? "#ef4444"
+              : zone.includes("BEDROOM") || zone.includes("BATHROOM")
+                ? "#f59e0b"
+                : "#38bdf8";
+          const uncPx = (renderPos.r / WORLD_W) * w;
+
+          // Uncertainty cloud
+          const grad = fctx.createRadialGradient(pp.x, pp.y, 4, pp.x, pp.y, uncPx);
+          grad.addColorStop(0, active ? "rgba(239, 68, 68, 0.34)" : "rgba(100, 116, 139, 0.16)");
+          grad.addColorStop(0.55, active ? "rgba(245, 158, 11, 0.16)" : "rgba(100, 116, 139, 0.08)");
+          grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+          fctx.fillStyle = grad;
+          fctx.beginPath();
+          fctx.arc(pp.x, pp.y, uncPx, 0, Math.PI * 2);
+          fctx.fill();
+
+          // Optional gentle ripple ring (opt-in when motion is not reduced)
+          if (active && !reducedMotion) {
+            const ringR = 14 + pulsePhase * (uncPx * 0.55);
+            fctx.beginPath();
+            fctx.arc(pp.x, pp.y, ringR, 0, Math.PI * 2);
+            fctx.strokeStyle = blobColor;
+            fctx.globalAlpha = 0.55 * (1 - pulsePhase * 0.7);
+            fctx.lineWidth = 2;
+            fctx.stroke();
+            fctx.globalAlpha = 1.0;
+          }
+
+          // Person center icon
+          fctx.beginPath();
+          fctx.arc(pp.x, pp.y, active ? 13 : 9, 0, Math.PI * 2);
+          fctx.fillStyle = blobColor;
+          fctx.fill();
+          fctx.strokeStyle = "#ffffff";
+          fctx.lineWidth = 2.5;
+          fctx.stroke();
+
+          fctx.fillStyle = "#ffffff";
+          fctx.font = "800 9px -apple-system, BlinkMacSystemFont, sans-serif";
+          fctx.textAlign = "center";
+          fctx.fillText(active ? "YOU" : "LAST", pp.x, pp.y + 3);
+        }
+
+        // Draw hardware node markers (draggable!)
+        const nodeSpecs = [
+          { key: "router",   col: "#3b82f6", online: true },
+          { key: "sensor01", col: "#f97316", online: s01 ? s01.online : false },
+          { key: "cam01",    col: "#8b5cf6", online: latestState ? latestState.cam01.online : false },
+          { key: "csi01",    col: bed ? geomColor(bed.geometry_tag).stroke : "#64748b", online: bed ? bed.online : false },
+          { key: "csi02",    col: bath ? geomColor(bath.geometry_tag).stroke : "#64748b", online: bath ? bath.online : false }
+        ];
+
+        for (const ns of nodeSpecs) {
+          const n = nodes[ns.key];
+          const p = worldToPx(n.x, n.y, w, h);
+          fctx.beginPath();
+          fctx.arc(p.x, p.y, ns.key === "router" ? 11 : 9, 0, Math.PI * 2);
+          fctx.fillStyle = ns.online ? ns.col : "#475569";
+          fctx.fill();
+          fctx.strokeStyle = "#ffffff";
+          fctx.lineWidth = 2;
+          fctx.stroke();
+
+          fctx.fillStyle = isDark ? "#f8fafc" : "#0f172a";
+          fctx.font = "700 11px -apple-system, BlinkMacSystemFont, sans-serif";
+          fctx.textAlign = "center";
+          fctx.fillText(n.label, p.x, p.y + 22);
+          fctx.fillStyle = subCol;
+          fctx.font = "600 9.5px ui-monospace, monospace";
+          fctx.fillText(n.sub, p.x, p.y + 34);
+        }
+
+        fctx.restore();
+      }
+
+      function drawSparkline(canvas, samples, titleCol) {
+        const { w, h, dpr } = resizeCanvas(canvas);
+        const ctx = canvas.getContext("2d");
+        ctx.save();
+        ctx.scale(dpr, dpr);
+
+        ctx.fillStyle = isDark ? "#081020" : "#f8fafc";
+        ctx.fillRect(0, 0, w, h);
+
+        if (!samples || samples.length < 2) {
+          ctx.fillStyle = isDark ? "#64748b" : "#94a3b8";
+          ctx.font = "600 12px ui-monospace, monospace";
+          ctx.textAlign = "center";
+          ctx.fillText("Waiting for live 4 Hz CSI stream…", w / 2, h / 2);
+          ctx.restore();
+          return;
+        }
+
+        const padL = 36, padR = 42, padT = 16, padB = 22;
+        const pw = w - padL - padR;
+        const ph = h - padT - padB;
+
+        const maxZ = Math.max(6.0, ...samples.map((s) => Math.max(s.iz || 0, Math.min(20, s.sz || 0))));
+        const minZ = -1.5;
+
+        const rssis = samples.map((s) => s.rssi).filter((v) => v != null);
+        const rMin = Math.min(...rssis, -70) - 2;
+        const rMax = Math.max(...rssis, -30) + 2;
+
+        const yZ = (z) => padT + ph * (1 - (Math.max(minZ, Math.min(maxZ, z)) - minZ) / (maxZ - minZ));
+        const yR = (r) => padT + ph * (1 - (r - rMin) / Math.max(1, rMax - rMin));
+
+        // Threshold lines (z=3.5 high entry, z=2.0 hysteresis sustain)
+        ctx.strokeStyle = "rgba(239, 68, 68, 0.55)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(padL, yZ(3.5)); ctx.lineTo(padL + pw, yZ(3.5)); ctx.stroke();
+
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.4)";
+        ctx.beginPath(); ctx.moveTo(padL, yZ(2.0)); ctx.lineTo(padL + pw, yZ(2.0)); ctx.stroke();
+        ctx.setLineDash([]);
+
+        // RSSI trace (right axis, violet)
+        ctx.beginPath();
+        samples.forEach((s, i) => {
+          const x = padL + (i / (samples.length - 1)) * pw;
+          const y = yR(s.rssi ?? rMin);
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.strokeStyle = "rgba(139, 92, 246, 0.65)";
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
+
+        // static_z trace (cyan)
+        ctx.beginPath();
+        samples.forEach((s, i) => {
+          const x = padL + (i / (samples.length - 1)) * pw;
+          const y = yZ(s.sz || 0);
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.strokeStyle = "#06b6d4";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        // instant_z trace (orange/amber)
+        ctx.beginPath();
+        samples.forEach((s, i) => {
+          const x = padL + (i / (samples.length - 1)) * pw;
+          const y = yZ(s.iz || 0);
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.strokeStyle = titleCol;
+        ctx.lineWidth = 2.0;
+        ctx.stroke();
+
+        // Highlight DIRECT_LOS_CROSSING diamonds
+        samples.forEach((s, i) => {
+          if (s.tag === "DIRECT_LOS_CROSSING") {
+            const x = padL + (i / (samples.length - 1)) * pw;
+            const y = yZ(s.iz || 0);
+            ctx.fillStyle = "#ef4444";
+            ctx.beginPath();
+            ctx.arc(x, y, 3.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        });
+
+        // Axis labels
+        ctx.fillStyle = isDark ? "#94a3b8" : "#475569";
+        ctx.font = "600 10px ui-monospace, monospace";
+        ctx.textAlign = "right";
+        ctx.fillText(`z=${maxZ.toFixed(0)}`, padL - 4, padT + 8);
+        ctx.fillText("3.5", padL - 4, yZ(3.5) + 3);
+        ctx.fillText("0", padL - 4, yZ(0) + 3);
+
+        ctx.textAlign = "left";
+        ctx.fillStyle = "#a78bfa";
+        ctx.fillText(`${rMax.toFixed(0)}dB`, padL + pw + 4, padT + 8);
+        ctx.fillText(`${rMin.toFixed(0)}dB`, padL + pw + 4, padT + ph);
+
+        ctx.fillStyle = isDark ? "#cbd5e1" : "#334155";
+        ctx.fillText("instant_z (orange) · static_z (cyan) · RSSI (violet) · red dot = DIRECT LOS", padL, h - 6);
+        ctx.restore();
+      }
+
+      function updateSidebar(state) {
+        document.getElementById("clockPill").textContent = state.ts_local || "--:--:--";
+
+        const tr = state.tracker;
+        const banner = document.getElementById("statusBanner");
+        banner.className = "status-banner " + (
+          !tr.active ? "state-quiet"
+          : tr.zone.includes("Direct LOS") ? "state-alert"
+          : tr.zone.includes("STATIONARY") ? "state-stationary"
+          : "state-motion"
+        );
+        document.getElementById("zoneTitle").textContent = tr.zone;
+        const disambigNote =
+          tr.disambiguation === "shared_router_apex" ? " · Shared Router Apex"
+          : tr.disambiguation === "livingroom_sensor_priority" ? " · Living Room PIR Priority"
+          : "";
+        document.getElementById("zoneSub").textContent =
+          `Fused Weights -> Living: ${tr.weights.livingroom.toFixed(1)} | Bedroom: ${tr.weights.bedroom.toFixed(1)} | Bathroom: ${tr.weights.bathroom.toFixed(1)}${disambigNote}`;
+
+        const evRow = document.getElementById("evidenceRow");
+        evRow.innerHTML = "";
+        (tr.evidence && tr.evidence.length ? tr.evidence : ["all rooms quiet"]).forEach((ev) => {
+          const span = document.createElement("span");
+          span.className = "ev-tag mono";
+          span.textContent = ev;
+          evRow.appendChild(span);
+        });
+
+        // Living Room card
+        const s01 = state.sensor01;
+        const cam = state.cam01;
+        document.getElementById("dotLiving").className = "dot " + (s01.online ? (s01.energy >= 0.65 ? "dot-warn" : "dot-live") : "");
+        document.getElementById("tagLiving").textContent = s01.pir ? "PIR ACTIVE" : (s01.is_near_zone ? "NEAR ZONE" : "QUIET");
+        document.getElementById("lrPirDist").textContent = `${s01.pir ? "HIGH" : "low"} / ${s01.distance_cm ?? "--"} cm`;
+        document.getElementById("lrLuxMic").textContent = `${s01.light_lux ?? "--"} lx / ${s01.sound_p2p ?? 0}`;
+        document.getElementById("lrYoloRssi").textContent = `${cam.person_detected ? "PERSON" : (cam.online ? "ready" : "off")} / ${s01.rssi_dbm ?? "--"} dBm`;
+
+        // CSI cards helper
+        function fillCsiCard(data, dotId, tagId, zId, rssiId, fpsId, cardId) {
+          if (!data) return;
+          const st = geomColor(data.geometry_tag);
+          document.getElementById(dotId).className = "dot " + (
+            !data.online ? "" :
+            data.geometry_tag === "DIRECT_LOS_CROSSING" ? "dot-alert" :
+            data.geometry_tag === "OFF_AXIS_MULTIPATH" ? "dot-warn" :
+            data.geometry_tag === "STATIONARY_PRESENCE" ? "dot-cyan" : "dot-live"
+          );
+          const tagEl = document.getElementById(tagId);
+          tagEl.textContent = data.online ? st.text : "OFFLINE";
+          tagEl.style.borderColor = data.online ? st.stroke : "";
+          document.getElementById(cardId).style.borderColor = (data.online && data.energy > 1.5) ? st.stroke : "";
+          document.getElementById(zId).textContent = `${(data.instant_z || 0).toFixed(1)} / ${(data.static_z || 0).toFixed(1)}`;
+          document.getElementById(rssiId).textContent = `${data.rssi_dbm ?? "--"} (${(data.rssi_dev_db >= 0 ? "+" : "") + (data.rssi_dev_db || 0).toFixed(1)})`;
+          document.getElementById(fpsId).textContent = `${(data.fps_est || 0).toFixed(0)} Hz / ${(data.subcarrier_std || 0).toFixed(2)}`;
+        }
+
+        fillCsiCard(state.csi["bedroom/csi01"], "dotBedroom", "tagBedroom", "bedZ", "bedRssi", "bedFps", "cardBedroom");
+        fillCsiCard(state.csi["bathroom/csi02"], "dotBathroom", "tagBathroom", "bathZ", "bathRssi", "bathFps", "cardBathroom");
+
+        // Live event feed
+        const feed = document.getElementById("feedList");
+        feed.innerHTML = "";
+        (state.events || []).forEach((ev) => {
+          const row = document.createElement("div");
+          row.className = "feed-row";
+          const tm = document.createElement("span");
+          tm.className = "muted";
+          tm.textContent = ev.time;
+          const badge = document.createElement("span");
+          badge.className = `feed-badge badge-${ev.level || "info"}`;
+          badge.textContent = ev.zone;
+          const txt = document.createElement("span");
+          txt.textContent = ev.text;
+          row.append(tm, badge, txt);
+          feed.appendChild(row);
+        });
+      }
+
+      function drawAll(nowMs) {
+        if (latestState && !paused) {
+          const target = computeClientAnchor(latestState);
+          if (target) {
+            if (!renderPos.ready) {
+              renderPos = { x: target.x, y: target.y, r: target.r, ready: true };
+            } else {
+              const k = reducedMotion ? 1.0 : 0.16;
+              renderPos.x += (target.x - renderPos.x) * k;
+              renderPos.y += (target.y - renderPos.y) * k;
+              renderPos.r += (target.r - renderPos.r) * 0.12;
+            }
+          }
+        }
+        drawFloorplan(nowMs);
+        if (latestState) {
+          drawSparkline(sparkBedCanvas, latestState.series["bedroom/csi01"], "#f97316");
+          drawSparkline(sparkBathCanvas, latestState.series["bathroom/csi02"], "#f59e0b");
+        }
+      }
+
+      function rafLoop(nowMs) {
+        drawAll(nowMs);
+        requestAnimationFrame(rafLoop);
+      }
+      requestAnimationFrame(rafLoop);
+
+      // Connect SSE stream
+      const connDot = document.getElementById("connDot");
+      const connText = document.getElementById("connText");
+      const es = new EventSource("/stream");
+      es.onopen = () => {
+        connDot.className = "dot dot-live";
+        connText.textContent = "LIVE MQTT (4 Hz)";
+      };
+      es.onerror = () => {
+        connDot.className = "dot dot-warn";
+        connText.textContent = "Reconnecting…";
+      };
+      es.onmessage = (evt) => {
+        if (paused) return;
+        try {
+          const st = JSON.parse(evt.data);
+          latestState = st;
+          const anchor = computeClientAnchor(st);
+          if (anchor && !renderPos.ready) {
+            renderPos = { x: anchor.x, y: anchor.y, r: anchor.r, ready: true };
+          }
+          updateSidebar(st);
+        } catch (_) {}
+      };
+    })();
+  </script>
+</body>
+</html>

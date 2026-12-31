@@ -1,14 +1,36 @@
 # PROJECT_STATUS.md
 
-Last updated: `2026-12-30`
+Last updated: `2026-12-31`
 
 ## Active Phase & Milestone
 
-- **Phase**: **Phase 4 — Event-Triggered Local Vision (`Freenove ESP32-S3 WROOM CAM` + Local Apple Silicon MPS YOLO) — HARDWARE-VALIDATED**
-- **Lesson**: Phase 4 complete end-to-end (`sensor01` MQTT triggers → `vision/yolo_worker.py` → `cam01` LAN `/capture` → Apple Silicon MPS `yolo11n.pt` → `home/livingroom/cam01/vision` → DuckDB `silver.vision_detections` & `'cam_yolo'`-enriched `gold.occupancy_sessions` / `gold.zone_transitions` + Streamlit Tab 5), ready for **Phase 5 (Multi-Link Wireless Wi-Fi CSI Room Map)**
-- **Status**: `Session Wrapped Cleanly (2026-12-30)` (Mosquitto, Bronze ingestor, YOLO vision worker, and Streamlit daemons all stopped cleanly; `database/home_guardian.duckdb` rebuilt at `7,150` Bronze rows / `49` live vision detections / `0` malformed; `12/12` repo unit tests passing)
+- **Phase**: **Phase 5 — Multi-Node Wireless Wi-Fi CSI Room Map (`csi01` Bedroom + `csi02` Bathroom + `sensor01`/`cam01` Living Room) — HARDWARE-VALIDATED**
+- **Lesson**: Phase 5 complete end-to-end across **all 4 physical ESP32 boards & 3 rooms** (`10_wifi_csi_mqtt` `v0.1.0` unified firmware on 2nd `YD-ESP32-S3` + `Adafruit Feather ESP32 V2` → auto-discovering LAN UDP probe worker → Mosquitto → DuckDB `silver.csi_readings` / `gold.csi_activity_1m` / `gold.room_presence_1m` + `'wifi_csi'`-enriched Gold sessions/transitions + Streamlit Tab 6 + real-time 4 Hz SSE multi-room floorplan `:8769`), ready for **Phase 6 (Sensor Fusion / Doorway-Local TX–RX CSI) or Phase 7 (Local ML with YOLO Ground-Truth)**
+- **Status**: `Session Wrapped Cleanly (2026-12-31)` (Mosquitto, Bronze ingestor, CSI UDP probe worker, Streamlit `:8501`, and real-time room-map server `:8769` all stopped cleanly; `database/home_guardian.duckdb` rebuilt in `669.1 ms` at **`36,514`** Bronze rows / **`25,392`** Silver CSI rows across **`168,719`** real LLTF frames / **`0`** dropped / **`0`** malformed; **`21/21`** repo unit tests passing)
 
 ## Completed Milestones
+
+- **Phase 5 — Multi-Node Wireless Wi-Fi CSI Room Map (`2nd YD-ESP32-S3` + `Adafruit Feather ESP32 V2` + Live 4-Board Fusion): HARDWARE-VALIDATED (`2026-12-31`):**
+  - **Silicon & Hardware Discovery (`esptool v5.3.1 flash-id`):**
+    - **`csi02` (`Adafruit Feather ESP32 V2`, `bathroom`):** Verified `ESP32-PICO-V3-02 (rev v3.1)`, **8 MB Flash (`0x20/0x4017`, 3.3V)** + Embedded PSRAM, MAC `8c:94:df:2e:e4:e4`, port `/dev/cu.usbserial-5B8E6154051`, `CONFIG_ESP_WIFI_CSI_ENABLED=y` natively enabled in `esp32-libs 3.3.12` (identical `wifi_csi_config_t` / `wifi_csi_info_t` structs to ESP32-S3). **Finding:** macOS USB-UART bridge drops bytes at `921600` baud; `UploadSpeed=460800` flashes reliably (`16.0 s`, hash verified); classic ESP32 sets `first_word_invalid=1` on LLTF frames (auto-mirrored subcarrier `+2 → +1`).
+    - **`csi01` (2nd `YD-ESP32-S3`, `bedroom`):** Verified `ESP32-S3 (QFN56) rev v0.2`, **16 MB Quad Flash (`0x68/0x4018`) + 8 MB OPI PSRAM (`AP_3v3`)**, MAC `ec:d6:1b:24:d0:b4`, port `/dev/cu.usbmodem5D4F0841461`, FQBN `esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=default`, `fwi_frames=0`, flatter RF passband (`subcarrier_std ≈ 0.28` vs. classic ESP32 `0.41`).
+  - **Unified Wireless CSI-over-MQTT Firmware ([10_wifi_csi_mqtt.ino](firmware/experiments/10_wifi_csi_mqtt/10_wifi_csi_mqtt.ino) `v0.1.0`):**
+    - Single compile-time parameterized sketch (`HG_STR` macros for `NODE_DEVICE_ID`, `NODE_LOCATION`, `TARGET_FQBN`, `BUILD_GIT_SHA`) flashed & boot-provenance verified on both `csi02` (`bathroom`, `GIT_SHA: 4ba7488-dirty`, `BUILT: Dec 31 2026 11:47:59`) and `csi01` (`bedroom`, `GIT_SHA: 4ba7488-dirty`, `BUILT: Dec 31 2026 12:01:16`).
+    - Core-0/Core-1 spinlock-guarded 16-slot static CSI ring buffer, `WIFI_PS_NONE`, router BSSID filter, AGC normalization across 52 active LLTF subcarriers, on-device dual-delta (`instant_delta`/`peak` + calm-air adaptive `static_delta`/`peak`), 3-band subcarrier spectrum (`band_low`, `band_mid`, `band_high`, `subcarrier_std`), millisecond-precision UTC NTP (`gettimeofday()`), UDP probe listener (`:3333`), and retained QoS-1 MQTT LWT (`home/<loc>/<id>/status`) publishing lean 4 Hz JSON to `home/<loc>/<id>/csi`.
+  - **Auto-Discovering LAN UDP Probe Worker ([data_pipeline/csi_probe_worker.py](data_pipeline/csi_probe_worker.py)):**
+    - Subscribes to `home/+/+/status`, automatically discovers online `role="wifi_csi"` nodes (`csi01` & `csi02`), enforces private-LAN-only target IPs (`is_local_lan_ip`), sends staggered 25 Hz 8-byte UDP probes (`0` errors), and automatically pauses/resumes probes on live MQTT LWT `"offline"`/`"online"` transitions (hardware-validated live on `csi01`).
+  - **Medallion Silver/Gold CSI Upgrade ([data_pipeline/transform.sql](data_pipeline/transform.sql), [data_pipeline/build_medallion.py](data_pipeline/build_medallion.py)):**
+    - Added `silver.csi_readings` (3-sample rolling median, trailing 35th-percentile quiet baseline, unclipped MAD robust z-scores `instant_z`/`static_z`, 1 s hysteresis, `CSI × RSSI` geometry tags `DIRECT_LOS_CROSSING` / `OFF_AXIS_MULTIPATH` / `STATIONARY_PRESENCE` / `QUIET` / `WARMUP` / `NO_CSI_FRAMES`, calibrated `static_delta >= 0.14` & `static_z >= 3.5` to reject classic-ESP32 quiet drift).
+    - Added `gold.csi_activity_1m` and whole-home `gold.room_presence_1m` (`livingroom` + `bedroom` + `bathroom`); enriched `gold.occupancy_sessions` & `gold.zone_transitions` with `'wifi_csi'` in `evidence_sources` and extended `gold.device_health_hourly` with CSI RF frame/drop metrics.
+  - **Multi-Room Visualization ([dashboard/phase3_streamlit.py](dashboard/phase3_streamlit.py) Tab 6 + Real-Time 4 Hz SSE Map [dashboard/csi_room_map_server.py](dashboard/csi_room_map_server.py) / [dashboard/csi_room_map.html](dashboard/csi_room_map.html)):**
+    - Added Streamlit **Tab 6 (`6. Wi-Fi CSI Room Map`)** + all-rooms Tab 4 device/LWT health.
+    - Built zero-dependency sub-second (`~250 ms`) real-time movement & Fresnel CSI dashboard on `http://127.0.0.1:8769/` with draggable nodes, Shared-Router-Apex disambiguation, Living Room `sensor01` PIR priority, live `instant_z`/`static_z`/RSSI sparklines, chronological movement event trail, and `dark-mode` / `prefers-reduced-motion` accessibility compliance.
+  - **4-Board / 3-Room Real Hardware Validation & Honest RF Physics Findings:**
+    - Captured **`36,514`** Bronze rows (`0` malformed), **`25,392`** Silver CSI rows across **`168,719` real 52-subcarrier LLTF frames (`0` dropped)**:
+      - **`bathroom / csi02`** (`192.168.0.250`): `16,377` rows (`108,218` frames, `0` drops), mean RSSI `-54.1 dBm`, `subcarrier_std = 0.409`, peak `instant_z = 12.55`, peak `static_z = 24.31` (`107` `DIRECT_LOS_CROSSING`, `309` `OFF_AXIS_MULTIPATH`, `573` `STATIONARY_PRESENCE`, `15,384` `QUIET`).
+      - **`bedroom / csi01`** (`192.168.0.85`): `9,015` rows (`60,501` frames, `0` drops), mean RSSI `-38.5 dBm`, `subcarrier_std = 0.280`, peak `instant_z = 8.90`, peak `static_z = 34.81` (`51` `DIRECT_LOS_CROSSING`, `75` `OFF_AXIS_MULTIPATH`, `39` `STATIONARY_PRESENCE`, `8,836` `QUIET`).
+    - **Honest RF Physics Finding Documented:** Router-anchored 1×1 Fresnel links (`Router → csi02`) span the entire TX–RX corridor across the living room; walking near the Living Room router outside `sensor01`'s PIR cone still perturbs the living-room half of the `Router → csi02` beam (1-D along-beam ambiguity). Solved partially via Shared-Router-Apex & Living Room PIR disambiguation, and removed misleading diagonal wall-cutting trajectories in favor of honest room/beam indicators + chronological event log; true doorway-only isolation motivates a dedicated doorway-local peer TX→RX link (e.g., ESP-NOW across a single doorway) in a future phase.
+    - All **21/21** repository unit tests pass (`test_serial_monitor.py`, `test_medallion_pipeline.py`, `test_vision_worker.py`, `test_csi_probe_worker.py`, `test_realtime_room_map.py`).
 
 - **Phase 4 — Event-Triggered Vision (`Freenove ESP32-S3 WROOM CAM` + Local Apple Silicon MPS YOLO): HARDWARE-VALIDATED (`2026-12-30`):**
   - **Silicon & Hardware Discovery (`esptool v5.3.1 flash-id` on `/dev/cu.usbmodem5D2F0830241`):**
@@ -88,12 +110,12 @@ Last updated: `2026-12-30`
 
 | Hardware | Qty | Verification Status |
 | --- | --- | --- |
-| ESP32-S3 N16R8 development board | 2 | **Hardware-Validated** (`YD-ESP32-S3`, `IN-OUT` bridged, `COM`/`UART` port `/dev/cu.usbmodem5D610967321`, FQBN `esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=default`) |
+| ESP32-S3 N16R8 development board | 2 | **Hardware-Validated (Both Boards)** (`YD-ESP32-S3` N16R8: Board #1 `sensor01` MAC `ec:d6:1b:24:27:24` `/dev/cu.usbmodem5D610967321`; Board #2 `csi01` bedroom MAC `ec:d6:1b:24:d0:b4` `/dev/cu.usbmodem5D4F0841461`, FQBN `esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=default`) |
 | PIR infrared sensor (`HC-SR501`) | 1 | **Hardware-Validated** (`BISS0001` + 3.3V LDO, `VCC → 5V`, `OUT → GPIO 4`, `GND → - rail`) |
 | Ultrasonic sensor (`HC-SR04 / RCWL-9603D`) | 1 | **Hardware-Validated** (`M1=0 M2=0` GPIO mode, 3.3V-capable — `Vcc → 3.3V + rail`, no voltage divider needed, `Trig → GPIO 5`, `Echo → GPIO 6`) |
 | GY-302 BH1750 light sensor | 1 | **Hardware-Validated** (I²C `0x23`, `VCC → 3.3V + rail`, `SDA → GPIO 8`, `SCL → GPIO 9`, `ADDR → NC`) |
 | Microphone sensor module (`KY-037`/`KY-038`) | 1 | **Hardware-Validated** (`+ → 3.3V + rail`, `AO → GPIO 10` (`ADC1_CH9`, Wi-Fi safe), `DO → GPIO 7`) |
-| Feather V2 | 1 | **Verified from photo** (`Adafruit Feather ESP32 V2`, `ESP32-PICO-MINI-02`, with STEMMA QT I²C cable; headers unsoldered) |
+| Feather V2 | 1 | **Hardware-Validated (Wi-Fi CSI)** (`Adafruit Feather ESP32 V2`, `ESP32-PICO-V3-02` rev `v3.1`, 8 MB Flash `0x20/0x4017` + Embedded PSRAM, MAC `8c:94:df:2e:e4:e4`, `/dev/cu.usbserial-5B8E6154051`, FQBN `esp32:esp32:adafruit_feather_esp32_v2:UploadSpeed=460800`; headers unsoldered, bare USB RF CSI) |
 | Freenove ESP32-S3 WROOM CAM | 1 | **Hardware-Validated** (`ESP32-S3-WROOM-1 N8R8`, 8 MB Flash + 8 MB OPI PSRAM, MAC `7c:0c:5f:4e:c4:84`, `GC0308` PID `0x009b` VGA RGB565 + SW JPEG, `UART` CH343 `/dev/cu.usbmodem5D2F0830241`, FQBN `esp32:esp32:esp32s3:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=opi,CDCOnBoot=default`) |
 | LDR-MH light sensor | Available | Unverified — awaiting photo (optional alternative) |
 | Arduino Uno | 1 | Unverified — awaiting photo (optional) |
@@ -122,6 +144,7 @@ Last updated: `2026-12-30`
 | `firmware/experiments/07_multisensor_mqtt/07_multisensor_mqtt.ino` | `0.1.1` | `esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=default` | **Hardware-Validated** (`f285417-dirty`: live MQTT telemetry/event/status on `192.168.0.24:1883`, LWT unplug verified at 23 s, 1 s analog peak-hold + `AO >= 80` single-clap validated, zero `sound_do` spam) |
 | `firmware/experiments/08_wifi_csi_probe/08_wifi_csi_probe.ino` | `0.1.0` | `esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=default` | **Hardware-Validated** (`326772d-dirty`: live 52-subcarrier LLTF CSI on `ch=1`, `rssi=-27 dBm`, `nf=-97 dBm`, `fwi=0`, streaming to `:8768`) |
 | `firmware/experiments/09_cam_snapshot/09_cam_snapshot.ino` | `0.1.1` | `esp32:esp32:esp32s3:FlashSize=8M,PartitionScheme=default_8MB,PSRAM=opi,CDCOnBoot=default` | **Hardware-Validated** (`9442402-dirty`: `GC0308` PID `0x009b` `RGB565_SW_JPEG` VGA in OPI PSRAM, LAN `/health` + `/capture` on `192.168.0.179`, `GPIO 2` privacy LED, retained MQTT LWT on `home/livingroom/cam01/status`) |
+| `firmware/experiments/10_wifi_csi_mqtt/10_wifi_csi_mqtt.ino` | `0.1.0` | `esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,CDCOnBoot=default` (`csi01`) · `esp32:esp32:adafruit_feather_esp32_v2:UploadSpeed=460800` (`csi02`) | **Hardware-Validated (Both Nodes)** (`4ba7488-dirty`: unified 4 Hz AGC-normalized 52-subcarrier LLTF CSI over MQTT + ms UTC NTP + LWT; `168,719` real RF frames captured across `bedroom/csi01` & `bathroom/csi02` with `0` dropped frames) |
 
 ## Real Hardware Observations Recorded (Phase 1)
 
@@ -143,6 +166,6 @@ Last updated: `2026-12-30`
 
 ## Immediate Next Steps (Next Session)
 
-1. Review and commit Phase 4 changes locally (never pushing without explicit approval).
-2. Begin **Phase 5 — Multi-Node Wireless Wi-Fi CSI Room Map** using the 2nd `YD-ESP32-S3` N16R8 + `Adafruit Feather ESP32 V2` (plus Board #1 `sensor01`) to stream multi-link 52-subcarrier CSI over MQTT into DuckDB with Silver adaptive quiet-baseline filtering (`instant_delta` vs `static_delta`, rolling median + hysteresis, `CSI × RSSI` geometry tagging) and live 2D Fresnel-zone movement visualization.
-3. Optional Phase 4 enhancement during Phase 5/7 data collection: mount `cam01` elevated (~1.5–2.0 m looking down across the room with `--rotate 270` if vertical) and optionally enable `yolo11n-pose.pt` to generate automated person/posture ground-truth labels for camera-free CSI ML training.
+1. Review and commit Phase 5 changes locally (never pushing without explicit approval; confirm `secrets.h` and `database/home_guardian.duckdb` remain gitignored).
+2. **Optional Phase 5b RF Upgrade (Doorway-Only Isolation):** Eliminate router-to-room 1-D Fresnel corridor overlap by adding a peer-to-peer same-channel ESP-NOW TX→RX CSI mode across a single doorway (`csi01` TX ↔ `csi02` RX, 1–2 m doorway beam).
+3. **Phase 6 / Phase 7 — Multimodal Sensor Fusion & Camera-Free ML Classification:** Combine `sensor01` (PIR/ultrasonic/lux/mic) + `csi01`/`csi02` (52-subcarrier CSI features) into leak-free session/day-split activity & presence classification, optionally mounting `cam01` elevated (~1.5–2.0 m looking down, `--rotate 270` if vertical) with `yolo11n-pose.pt` to collect automated person/posture ground-truth labels for training a camera-free model.

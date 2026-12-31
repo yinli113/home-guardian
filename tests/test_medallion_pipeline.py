@@ -473,6 +473,243 @@ class TestMedallionPipeline(unittest.TestCase):
         finally:
             con.close()
 
+    def test_phase5_wifi_csi_silver_geometry_and_multimodal_gold(self) -> None:
+        """Verify Silver CSI baseline/median/hysteresis/geometry & Gold wifi_csi enrichment (synthetic fixture)."""
+        backfill_jsonl(self.db_path, self.jsonl_path)
+
+        sensor_base = datetime.datetime(2026, 12, 28, 4, 0, 0, tzinfo=datetime.timezone.utc)
+        csi_jsonl = pathlib.Path(self.tmpdir.name) / "csi_events.jsonl"
+        lines: list[str] = []
+
+        def make_csi(
+            ts: datetime.datetime,
+            seq: int,
+            *,
+            location: str,
+            device_id: str,
+            csi_frames: int = 6,
+            baseline_ready: bool = True,
+            instant_delta: float | None = 0.045,
+            static_delta: float | None = 0.030,
+            rssi_dbm: float = -40.0,
+            rssi_span: int = 1,
+        ) -> str:
+            payload = {
+                "schema_version": "1.2",
+                "msg_type": "csi",
+                "device_id": device_id,
+                "location": location,
+                "uptime_ms": seq * 250,
+                "utc_iso8601": ts.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z",
+                "epoch_s": int(ts.timestamp()),
+                "ntp_synced": True,
+                "sequence_id": seq,
+                "ch": 1,
+                "csi_frames": csi_frames,
+                "fwi_frames": 0,
+                "csi_dropped": 0,
+                "baseline_ready": baseline_ready,
+                "instant_delta": instant_delta,
+                "instant_peak": None if instant_delta is None else round(instant_delta * 1.2, 4),
+                "static_delta": static_delta,
+                "static_peak": None if static_delta is None else round(static_delta * 1.15, 4),
+                "rssi_dbm": rssi_dbm,
+                "rssi_min": None if csi_frames == 0 else int(round(rssi_dbm)) - rssi_span,
+                "rssi_max": None if csi_frames == 0 else int(round(rssi_dbm)),
+                "rssi_span": None if csi_frames == 0 else rssi_span,
+                "noise_floor_dbm": None if csi_frames == 0 else -97.0,
+                "mean_amp": None if csi_frames == 0 else 15.0,
+                "band_low": None if csi_frames == 0 else 1.02,
+                "band_mid": None if csi_frames == 0 else 0.98,
+                "band_high": None if csi_frames == 0 else 1.00,
+                "subcarrier_std": None if csi_frames == 0 else 0.24,
+            }
+            return json.dumps(
+                {
+                    "topic": f"home/{location}/{device_id}/csi",
+                    "received_at": (ts + datetime.timedelta(milliseconds=40)).isoformat(timespec="milliseconds"),
+                    "payload": payload,
+                },
+                separators=(",", ":"),
+            )
+
+        # 1) Living room CSI corroborating sensor01 fast crossing @ base+5s
+        seq = 1
+        for i in range(20):
+            ts = sensor_base - datetime.timedelta(seconds=5) + datetime.timedelta(milliseconds=250 * i)
+            lines.append(make_csi(ts, seq, location="livingroom", device_id="csi_lr", instant_delta=0.045, rssi_dbm=-36.0))
+            seq += 1
+        # Direct-LOS crossing burst right at base+4.5s..6.0s (large instant_delta + -5 dB RSSI dip)
+        for i in range(6):
+            ts = sensor_base + datetime.timedelta(seconds=4, milliseconds=500 + 250 * i)
+            lines.append(
+                make_csi(
+                    ts,
+                    seq,
+                    location="livingroom",
+                    device_id="csi_lr",
+                    instant_delta=0.26,
+                    static_delta=0.18,
+                    rssi_dbm=-41.5,
+                    rssi_span=4,
+                )
+            )
+            seq += 1
+
+        # 2) Bedroom csi01: quiet baseline -> single-packet glitch (suppressed by med3!)
+        #    -> off-axis multipath -> hysteresis tail -> stationary presence -> 0-frame heartbeat
+        b_seq = 1
+        t0 = sensor_base
+        # Warmup row
+        lines.append(make_csi(t0, b_seq, location="bedroom", device_id="csi01", baseline_ready=False, instant_delta=0.05))
+        b_seq += 1
+        # 20 quiet rows (alternating 0.042/0.048)
+        for i in range(1, 21):
+            ts = t0 + datetime.timedelta(milliseconds=250 * i)
+            val = 0.042 if i % 2 == 0 else 0.048
+            lines.append(make_csi(ts, b_seq, location="bedroom", device_id="csi01", instant_delta=val, static_delta=0.030, rssi_dbm=-58.0))
+            b_seq += 1
+        # Single isolated 1-sample RF spike -> 3-sample rolling median MUST suppress it back to QUIET
+        lines.append(make_csi(t0 + datetime.timedelta(milliseconds=250 * 21), b_seq, location="bedroom", device_id="csi01", instant_delta=0.35, rssi_dbm=-58.0))
+        b_seq += 1
+        for i in range(22, 26):
+            ts = t0 + datetime.timedelta(milliseconds=250 * i)
+            lines.append(make_csi(ts, b_seq, location="bedroom", device_id="csi01", instant_delta=0.045, static_delta=0.030, rssi_dbm=-58.0))
+            b_seq += 1
+        # Off-axis multipath burst (high CSI instant_delta, steady RSSI = -58.0 dBm, span = 1)
+        for i in range(26, 30):
+            ts = t0 + datetime.timedelta(milliseconds=250 * i)
+            lines.append(make_csi(ts, b_seq, location="bedroom", device_id="csi01", instant_delta=0.22, static_delta=0.08, rssi_dbm=-58.0, rssi_span=1))
+            b_seq += 1
+        # Hysteresis sustain tail (instant_delta=0.095 -> below high threshold 0.14, above low 0.09, within 1 s of high)
+        for i in range(30, 32):
+            ts = t0 + datetime.timedelta(milliseconds=250 * i)
+            lines.append(make_csi(ts, b_seq, location="bedroom", device_id="csi01", instant_delta=0.095, static_delta=0.06, rssi_dbm=-58.0, rssi_span=1))
+            b_seq += 1
+        # Calm down, then sustained stationary presence (low instant_delta=0.045, high static_delta=0.16)
+        for i in range(32, 36):
+            ts = t0 + datetime.timedelta(milliseconds=250 * i)
+            lines.append(make_csi(ts, b_seq, location="bedroom", device_id="csi01", instant_delta=0.045, static_delta=0.030, rssi_dbm=-58.0))
+            b_seq += 1
+        for i in range(36, 41):
+            ts = t0 + datetime.timedelta(milliseconds=250 * i)
+            lines.append(make_csi(ts, b_seq, location="bedroom", device_id="csi01", instant_delta=0.045, static_delta=0.165, rssi_dbm=-58.0))
+            b_seq += 1
+        # 0-frame heartbeat
+        lines.append(
+            make_csi(
+                t0 + datetime.timedelta(milliseconds=250 * 42),
+                b_seq,
+                location="bedroom",
+                device_id="csi01",
+                csi_frames=0,
+                instant_delta=None,
+                static_delta=None,
+                rssi_dbm=-58.0,
+            )
+        )
+
+        # 3) Bathroom csi02 quiet node + online status
+        lines.append(
+            json.dumps(
+                {
+                    "topic": "home/bathroom/csi02/status",
+                    "received_at": t0.isoformat(timespec="milliseconds"),
+                    "payload": {
+                        "device_id": "csi02",
+                        "location": "bathroom",
+                        "status": "online",
+                        "role": "wifi_csi",
+                        "fw_name": "10_wifi_csi_mqtt",
+                        "fw_version": "0.1.0",
+                        "ip": "192.168.0.250",
+                        "rssi_dbm": -52,
+                        "ntp_synced": True,
+                        "utc_iso8601": t0.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                    },
+                },
+                separators=(",", ":"),
+            )
+        )
+        for i in range(10):
+            ts = t0 + datetime.timedelta(milliseconds=250 * i)
+            lines.append(make_csi(ts, i + 1, location="bathroom", device_id="csi02", instant_delta=0.045, static_delta=0.030, rssi_dbm=-52.0))
+
+        csi_jsonl.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        backfill_jsonl(self.db_path, csi_jsonl)
+
+        counts = rebuild_medallion(self.db_path)
+        self.assertGreaterEqual(counts["silver.csi_readings"], 75)
+        self.assertGreaterEqual(counts["gold.csi_activity_1m"], 3)
+        self.assertGreaterEqual(counts["gold.room_presence_1m"], 3)
+
+        con = duckdb.connect(str(self.db_path), read_only=True)
+        try:
+            # 1) Isolated single-packet glitch at b_seq=22 must be smoothed away to QUIET
+            glitch_tag = con.execute(
+                "SELECT csi_geometry_tag FROM silver.csi_readings WHERE device_id = 'csi01' AND sequence_id = 22"
+            ).fetchone()
+            self.assertEqual(glitch_tag, ("QUIET",))
+
+            # 2) Verify distinct geometry tags across bedroom csi01
+            bed_tags = dict(
+                con.execute(
+                    """
+                    SELECT csi_geometry_tag, COUNT(*)
+                    FROM silver.csi_readings
+                    WHERE device_id = 'csi01'
+                    GROUP BY csi_geometry_tag
+                    """
+                ).fetchall()
+            )
+            self.assertEqual(bed_tags.get("WARMUP"), 1)
+            self.assertEqual(bed_tags.get("NO_CSI_FRAMES"), 1)
+            self.assertGreaterEqual(bed_tags.get("OFF_AXIS_MULTIPATH", 0), 5)  # 4 burst + hysteresis tail
+            self.assertGreaterEqual(bed_tags.get("STATIONARY_PRESENCE", 0), 3)
+
+            # 3) Unclipped robust z-score (> 10.0 during big Direct-LOS crossing on csi_lr!)
+            lr_max_z, lr_los_cnt = con.execute(
+                """
+                SELECT MAX(instant_z), COUNT(*) FILTER (WHERE csi_geometry_tag = 'DIRECT_LOS_CROSSING')
+                FROM silver.csi_readings
+                WHERE device_id = 'csi_lr'
+                """
+            ).fetchone()
+            self.assertGreater(lr_max_z, 10.0)
+            self.assertGreaterEqual(lr_los_cnt, 4)
+
+            # 4) Gold occupancy_sessions & zone_transitions append 'wifi_csi'
+            sess = con.execute(
+                "SELECT evidence_sources, csi_corroborated FROM gold.occupancy_sessions WHERE csi_corroborated = TRUE"
+            ).fetchall()
+            self.assertGreaterEqual(len(sess), 1)
+            self.assertIn("wifi_csi", sess[0][0])
+
+            trans = con.execute(
+                "SELECT evidence_sources, csi_direct_los FROM gold.zone_transitions WHERE csi_corroborated = TRUE"
+            ).fetchall()
+            self.assertGreaterEqual(len(trans), 1)
+            self.assertIn("wifi_csi", trans[0][0])
+            self.assertTrue(any(r[1] for r in trans))
+
+            # 5) Multi-room gold.room_presence_1m covers livingroom, bedroom, bathroom
+            rooms = {
+                r[0]
+                for r in con.execute("SELECT DISTINCT location FROM gold.room_presence_1m").fetchall()
+            }
+            self.assertTrue({"livingroom", "bedroom", "bathroom"}.issubset(rooms))
+
+            # 6) gold.device_health_hourly tracks csi01 & csi02 RF frames
+            csi_health = dict(
+                con.execute(
+                    "SELECT device_id, csi_frames_total FROM gold.device_health_hourly WHERE device_id IN ('csi01', 'csi02')"
+                ).fetchall()
+            )
+            self.assertGreater(csi_health["csi01"], 200)
+            self.assertEqual(csi_health["csi02"], 60)
+        finally:
+            con.close()
+
 
 if __name__ == "__main__":
     unittest.main()
