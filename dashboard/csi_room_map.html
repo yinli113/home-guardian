@@ -209,6 +209,30 @@
     .status-banner.state-quiet { border-color: #10b981; }
 
     .zone-title { font-size: 1.25rem; font-weight: 800; margin: 2px 0 4px 0; }
+    .fusion-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+      align-items: center;
+    }
+    .fusion-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 6px;
+      border: 1.5px solid var(--border);
+      background: var(--card);
+      color: var(--fg);
+    }
+    .fusion-pill-multimodal { border-color: #059669; }
+    .fusion-pill-strong { border-color: #0284c7; }
+    .fusion-pill-weak { border-color: #d97706; }
+    .fusion-pill-conflict { border-color: #dc2626; }
+    .fusion-pill-dark { border-color: #7c3aed; }
     .evidence-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
     .ev-tag {
       font-size: 0.7rem;
@@ -217,6 +241,37 @@
       border-radius: 999px;
       background: var(--card);
       border: 1px solid var(--border);
+      color: var(--fg);
+    }
+    .ev-tag-conflict {
+      border-color: #dc2626;
+      border-style: dashed;
+    }
+    .visually-hidden:where(:not(:focus-within, :active)) {
+      position: absolute !important;
+      clip-path: inset(50%) !important;
+      overflow: hidden !important;
+      width: 1px !important;
+      height: 1px !important;
+      margin: -1px !important;
+      padding: 0 !important;
+      border: 0 !important;
+      white-space: nowrap !important;
+    }
+    @media (forced-colors: active) {
+      .status-banner,
+      .fusion-pill,
+      .ev-tag,
+      .pill,
+      .room-card {
+        border: 1.5px solid CanvasText;
+        color: CanvasText;
+        background: Canvas;
+      }
+      .ev-tag-conflict,
+      .fusion-pill-conflict {
+        border-style: dashed;
+      }
     }
 
     .room-cards { display: flex; flex-direction: column; gap: 8px; }
@@ -301,7 +356,7 @@
       </div>
     </header>
 
-    <div class="main-grid">
+    <main class="main-grid">
       <section class="card">
         <h2>Live 2D Floorplan &amp; Fresnel Zone RF Links (Sub-Second 4 Hz MQTT)</h2>
         <div class="map-stage">
@@ -319,11 +374,17 @@
       </section>
 
       <aside class="side-stack">
-        <div class="status-banner state-quiet" id="statusBanner" aria-live="polite">
-          <div class="muted">ESTIMATED PERSON LOCATION</div>
+        <div class="status-banner state-quiet" id="statusBanner">
+          <div class="muted">ESTIMATED PERSON LOCATION &amp; PHASE 6 RULE ENGINE</div>
           <div class="zone-title" id="zoneTitle">Waiting for live packets…</div>
           <div class="muted mono" id="zoneSub">Weighted multimodal fusion (Living Room + Bedroom CSI + Bathroom CSI)</div>
+          <div class="fusion-strip mono" id="fusionStrip">
+            <span class="fusion-pill" id="fusionRuleBadge">RULE · WAITING</span>
+            <span class="fusion-pill" id="fusionTierBadge">TIER · --</span>
+            <span class="fusion-pill" id="fusionLightBadge">LIGHT · UNKNOWN</span>
+          </div>
           <div class="evidence-row" id="evidenceRow"></div>
+          <div id="liveAnnouncer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
         </div>
 
         <div class="room-cards">
@@ -369,7 +430,7 @@
           <div class="feed-list mono" id="feedList"></div>
         </div>
       </aside>
-    </div>
+    </main>
 
     <section class="spark-grid">
       <div class="card">
@@ -410,6 +471,8 @@
       let latestState = null;
       let paused = false;
       let dragKey = null;
+      let lastAnnouncedKey = "";
+      let lastAnnouncedMs = 0;
 
       // Smooth 60fps interpolated visual cursor
       let renderPos = { x: 5.0, y: 5.0, r: 1.2, ready: false };
@@ -509,6 +572,7 @@
           case "DIRECT_LOS_CROSSING": return { stroke: "#ef4444", fill: "rgba(239, 68, 68, 0.24)", text: "DIRECT LOS" };
           case "OFF_AXIS_MULTIPATH":  return { stroke: "#f59e0b", fill: "rgba(245, 158, 11, 0.22)", text: "OFF-AXIS" };
           case "STATIONARY_PRESENCE": return { stroke: "#06b6d4", fill: "rgba(6, 182, 212, 0.20)", text: "STATIONARY" };
+          case "PEER_TX_ACTIVE":      return { stroke: "#3b82f6", fill: "rgba(59, 130, 246, 0.14)", text: "PEER TX" };
           case "WARMUP":              return { stroke: "#a855f7", fill: "rgba(168, 85, 247, 0.14)", text: "WARMUP" };
           case "QUIET":               return { stroke: "#10b981", fill: "rgba(16, 185, 129, 0.10)", text: "QUIET" };
           default:                    return { stroke: "#64748b", fill: "rgba(100, 116, 139, 0.08)", text: "NO RF" };
@@ -533,9 +597,11 @@
         }
 
         const bed = state.csi["bedroom/csi01"];
+        const bedIsPeer = Boolean(bed && bed.link_topology === "peer_local");
+        const bedTx = bedIsPeer ? nodes.csi02 : nodes.router;
         const bedLos = bed && bed.geometry_tag === "DIRECT_LOS_CROSSING";
-        const bedX = bedLos ? (nodes.router.x + nodes.csi01.x) * 0.5 : nodes.csi01.x + (nodes.router.x - nodes.csi01.x) * 0.22;
-        const bedY = bedLos ? (nodes.router.y + nodes.csi01.y) * 0.5 : nodes.csi01.y + (nodes.router.y - nodes.csi01.y) * 0.22;
+        const bedX = bedLos ? (bedTx.x + nodes.csi01.x) * 0.5 : nodes.csi01.x + (bedTx.x - nodes.csi01.x) * 0.22;
+        const bedY = bedLos ? (bedTx.y + nodes.csi01.y) * 0.5 : nodes.csi01.y + (bedTx.y - nodes.csi01.y) * 0.22;
 
         const bath = state.csi["bathroom/csi02"];
         const bathLos = bath && bath.geometry_tag === "DIRECT_LOS_CROSSING";
@@ -627,25 +693,31 @@
         fctx.fillText("BEDROOM DOORWAY", dw1.x, dw1.y + 3);
         fctx.fillText("BATHROOM DOORWAY", dw2.x, dw2.y + 3);
 
-        // Draw Fresnel Ellipsoid RF links (Router -> csi01, Router -> csi02)
+        // Draw Fresnel Ellipsoid RF links:
+        // - peer_local mode: dedicated csi02 (TX) -> csi01 (RX) link isolated from Living Room router!
+        // - router_anchored mode: Router -> csi01 and Router -> csi02
         const rPx = worldToPx(nodes.router.x, nodes.router.y, w, h);
-        const links = [
-          { node: nodes.csi01, data: bed, name: "Router → csi01" },
-          { node: nodes.csi02, data: bath, name: "Router → csi02" }
-        ];
+        const peerLocalActive = Boolean(bed && bed.link_topology === "peer_local");
+        const links = peerLocalActive
+          ? [{ txNode: nodes.csi02, rxNode: nodes.csi01, data: bed, name: "csi02 (TX) → csi01 (RX) · peer_local" }]
+          : [
+              { txNode: nodes.router, rxNode: nodes.csi01, data: bed, name: "Router → csi01" },
+              { txNode: nodes.router, rxNode: nodes.csi02, data: bath, name: "Router → csi02" }
+            ];
 
         const pulsePhase = reducedMotion ? 0.5 : (0.5 + 0.5 * Math.sin(nowMs * 0.0038)); // ~0.6 Hz (< 3 Hz WCAG limit)
 
         for (const lk of links) {
-          const nPx = worldToPx(lk.node.x, lk.node.y, w, h);
+          const txPx = worldToPx(lk.txNode.x, lk.txNode.y, w, h);
+          const nPx = worldToPx(lk.rxNode.x, lk.rxNode.y, w, h);
           const tag = lk.data ? lk.data.geometry_tag : "NO_CSI_FRAMES";
           const st = geomColor(tag);
           const energy = lk.data ? (lk.data.energy || 0) : 0;
 
-          const mx = (rPx.x + nPx.x) / 2;
-          const my = (rPx.y + nPx.y) / 2;
-          const dx = nPx.x - rPx.x;
-          const dy = nPx.y - rPx.y;
+          const mx = (txPx.x + nPx.x) / 2;
+          const my = (txPx.y + nPx.y) / 2;
+          const dx = nPx.x - txPx.x;
+          const dy = nPx.y - txPx.y;
           const halfMajor = Math.max(20, Math.hypot(dx, dy) / 2);
           const angle = Math.atan2(dy, dx);
           const minorBase = (tag === "DIRECT_LOS_CROSSING" ? 30 : tag === "OFF_AXIS_MULTIPATH" ? 42 : 20);
@@ -667,7 +739,7 @@
           // Direct LOS centerline
           fctx.save();
           fctx.beginPath();
-          fctx.moveTo(rPx.x, rPx.y);
+          fctx.moveTo(txPx.x, txPx.y);
           fctx.lineTo(nPx.x, nPx.y);
           fctx.strokeStyle = st.stroke;
           fctx.lineWidth = tag === "DIRECT_LOS_CROSSING" ? 2.6 : 1.1;
@@ -675,14 +747,16 @@
           fctx.stroke();
           fctx.restore();
 
-          // Live z-score badge positioned cleanly inside room area (65% along link, zero label overlap)
+          // Live z-score badge positioned cleanly along link
           if (lk.data && lk.data.online) {
-            const bx = rPx.x + dx * 0.65;
-            const by = rPx.y + dy * 0.65;
+            const frac = peerLocalActive ? 0.50 : 0.65;
+            const bx = txPx.x + dx * frac;
+            const by = txPx.y + dy * frac;
             fctx.fillStyle = isDark ? "rgba(15, 23, 42, 0.90)" : "rgba(255, 255, 255, 0.94)";
             fctx.strokeStyle = st.stroke;
             fctx.lineWidth = 1.2;
-            const txt = `z=${(lk.data.instant_z || 0).toFixed(1)} · ${lk.data.rssi_dbm ?? "--"} dBm`;
+            const prefix = peerLocalActive ? "PEER · " : "";
+            const txt = `${prefix}z=${(lk.data.instant_z || 0).toFixed(1)} · ${lk.data.rssi_dbm ?? "--"} dBm`;
             fctx.font = "700 10px ui-monospace, monospace";
             const tw = fctx.measureText(txt).width + 14;
             fctx.beginPath();
@@ -796,7 +870,7 @@
         fctx.restore();
       }
 
-      function drawSparkline(canvas, samples, titleCol) {
+      function drawSparkline(canvas, samples, titleCol, emptyMsg) {
         const { w, h, dpr } = resizeCanvas(canvas);
         const ctx = canvas.getContext("2d");
         ctx.save();
@@ -809,7 +883,7 @@
           ctx.fillStyle = isDark ? "#64748b" : "#94a3b8";
           ctx.font = "600 12px ui-monospace, monospace";
           ctx.textAlign = "center";
-          ctx.fillText("Waiting for live 4 Hz CSI stream…", w / 2, h / 2);
+          ctx.fillText(emptyMsg || "Waiting for live 4 Hz CSI stream…", w / 2, h / 2);
           ctx.restore();
           return;
         }
@@ -922,12 +996,76 @@
 
         const evRow = document.getElementById("evidenceRow");
         evRow.innerHTML = "";
-        (tr.evidence && tr.evidence.length ? tr.evidence : ["all rooms quiet"]).forEach((ev) => {
-          const span = document.createElement("span");
-          span.className = "ev-tag mono";
-          span.textContent = ev;
-          evRow.appendChild(span);
-        });
+        const fus = tr.fusion || null;
+        const ruleBadge = document.getElementById("fusionRuleBadge");
+        const tierBadge = document.getElementById("fusionTierBadge");
+        const lightBadge = document.getElementById("fusionLightBadge");
+
+        if (fus) {
+          ruleBadge.textContent = `RULE · ${fus.decision_rule}`;
+          ruleBadge.className = "fusion-pill " + (
+            fus.corridor_bleed_suppressed || fus.shared_router_apex ? "fusion-pill-conflict"
+            : fus.evidence_tier === "CORROBORATED_MULTIMODAL" ? "fusion-pill-multimodal"
+            : fus.evidence_tier === "STRONG_SINGLE_MODALITY" ? "fusion-pill-strong"
+            : fus.evidence_tier === "WEAK_OR_AMBIGUOUS" ? "fusion-pill-weak"
+            : ""
+          );
+
+          tierBadge.textContent = `TIER · ${fus.evidence_tier}`;
+          tierBadge.className = "fusion-pill " + (
+            fus.evidence_tier === "CORROBORATED_MULTIMODAL" ? "fusion-pill-multimodal"
+            : fus.evidence_tier === "STRONG_SINGLE_MODALITY" ? "fusion-pill-strong"
+            : fus.evidence_tier === "WEAK_OR_AMBIGUOUS" ? "fusion-pill-weak"
+            : ""
+          );
+
+          const camNote = fus.vision_context_degraded ? " (cam degraded)" : "";
+          lightBadge.textContent = `LIGHT · ${fus.lighting_regime}${camNote}`;
+          lightBadge.className = "fusion-pill " + (
+            fus.lighting_regime === "PITCH_DARK" || fus.lighting_regime === "DIM" ? "fusion-pill-dark" : ""
+          );
+
+          // Debounced, state-change-only polite announcement (prevents 4 Hz screen-reader spam)
+          const announceKey = `${fus.dominant_room}|${fus.decision_rule}`;
+          const nowMs = performance.now();
+          if (announceKey !== lastAnnouncedKey && (nowMs - lastAnnouncedMs) >= 1500) {
+            lastAnnouncedKey = announceKey;
+            lastAnnouncedMs = nowMs;
+            const announcer = document.getElementById("liveAnnouncer");
+            if (announcer) {
+              announcer.textContent = `${fus.dominant_room.replace(/_/g, " ")}: ${fus.fusion_state.replace(/_/g, " ")} via ${fus.decision_rule}`;
+            }
+          }
+
+          const supp = fus.supporting_modalities || [];
+          const conf = fus.conflicting_modalities || [];
+          if (!supp.length && !conf.length) {
+            const span = document.createElement("span");
+            span.className = "ev-tag mono";
+            span.textContent = "all online rooms quiet";
+            evRow.appendChild(span);
+          } else {
+            supp.forEach((m) => {
+              const span = document.createElement("span");
+              span.className = "ev-tag mono";
+              span.textContent = `SUPPORT · ${m}`;
+              evRow.appendChild(span);
+            });
+            conf.forEach((m) => {
+              const span = document.createElement("span");
+              span.className = "ev-tag ev-tag-conflict mono";
+              span.textContent = `CONFLICT/BLEED · ${m}`;
+              evRow.appendChild(span);
+            });
+          }
+        } else {
+          (tr.evidence && tr.evidence.length ? tr.evidence : ["all rooms quiet"]).forEach((ev) => {
+            const span = document.createElement("span");
+            span.className = "ev-tag mono";
+            span.textContent = ev;
+            evRow.appendChild(span);
+          });
+        }
 
         // Living Room card
         const s01 = state.sensor01;
@@ -936,7 +1074,15 @@
         document.getElementById("tagLiving").textContent = s01.pir ? "PIR ACTIVE" : (s01.is_near_zone ? "NEAR ZONE" : "QUIET");
         document.getElementById("lrPirDist").textContent = `${s01.pir ? "HIGH" : "low"} / ${s01.distance_cm ?? "--"} cm`;
         document.getElementById("lrLuxMic").textContent = `${s01.light_lux ?? "--"} lx / ${s01.sound_p2p ?? 0}`;
-        document.getElementById("lrYoloRssi").textContent = `${cam.person_detected ? "PERSON" : (cam.online ? "ready" : "off")} / ${s01.rssi_dbm ?? "--"} dBm`;
+        let yoloLabel = cam.online ? "ready" : "off";
+        if (cam.person_detected) {
+          const parts = [];
+          if (cam.owner_detected) parts.push("YOU");
+          if ((cam.guest_count || 0) > 0) parts.push(`${cam.guest_count}G`);
+          if ((cam.unverified_person_count || 0) > 0 && !parts.length) parts.push(`${cam.person_count}P`);
+          yoloLabel = parts.length ? parts.join("+") : `P×${cam.person_count || 1}`;
+        }
+        document.getElementById("lrYoloRssi").textContent = `${yoloLabel} / ${s01.rssi_dbm ?? "--"} dBm`;
 
         // CSI cards helper
         function fillCsiCard(data, dotId, tagId, zId, rssiId, fpsId, cardId) {
@@ -949,9 +1095,18 @@
             data.geometry_tag === "STATIONARY_PRESENCE" ? "dot-cyan" : "dot-live"
           );
           const tagEl = document.getElementById(tagId);
-          tagEl.textContent = data.online ? st.text : "OFFLINE";
+          const isPeerTx = data.geometry_tag === "PEER_TX_ACTIVE" || data.role === "wifi_csi_peer_tx";
+          const topoSuffix = data.link_topology && data.link_topology !== "router_anchored" && !isPeerTx ? ` · ${data.link_topology}` : "";
+          tagEl.textContent = data.online ? `${st.text}${topoSuffix}` : "OFFLINE";
           tagEl.style.borderColor = data.online ? st.stroke : "";
           document.getElementById(cardId).style.borderColor = (data.online && data.energy > 1.5) ? st.stroke : "";
+          if (isPeerTx) {
+            document.getElementById(zId).textContent = "TX beacon";
+            document.getElementById(rssiId).textContent = "→ csi01 RX";
+            const hz = data.tx_hz ? `${Number(data.tx_hz).toFixed(0)} Hz` : "25 Hz";
+            document.getElementById(fpsId).textContent = `${hz} ESP-NOW`;
+            return;
+          }
           document.getElementById(zId).textContent = `${(data.instant_z || 0).toFixed(1)} / ${(data.static_z || 0).toFixed(1)}`;
           document.getElementById(rssiId).textContent = `${data.rssi_dbm ?? "--"} (${(data.rssi_dev_db >= 0 ? "+" : "") + (data.rssi_dev_db || 0).toFixed(1)})`;
           document.getElementById(fpsId).textContent = `${(data.fps_est || 0).toFixed(0)} Hz / ${(data.subcarrier_std || 0).toFixed(2)}`;
@@ -995,8 +1150,12 @@
         }
         drawFloorplan(nowMs);
         if (latestState) {
-          drawSparkline(sparkBedCanvas, latestState.series["bedroom/csi01"], "#f97316");
-          drawSparkline(sparkBathCanvas, latestState.series["bathroom/csi02"], "#f59e0b");
+          const bathNode = latestState.csi["bathroom/csi02"];
+          const bathEmpty = (bathNode && (bathNode.geometry_tag === "PEER_TX_ACTIVE" || bathNode.role === "wifi_csi_peer_tx"))
+            ? "csi02 is PEER TX (25 Hz ESP-NOW OFDM beacon → csi01 RX)"
+            : "Waiting for live 4 Hz CSI stream…";
+          drawSparkline(sparkBedCanvas, latestState.series["bedroom/csi01"], "#f97316", "Waiting for live 4 Hz CSI stream…");
+          drawSparkline(sparkBathCanvas, latestState.series["bathroom/csi02"], "#f59e0b", bathEmpty);
         }
       }
 

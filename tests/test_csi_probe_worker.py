@@ -109,6 +109,49 @@ class TestCsiProbeWorker(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_static_target("93.184.216.34:3333", 2)
 
+    def test_peer_local_nodes_are_not_udp_probed(self) -> None:
+        reg = CsiTargetRegistry()
+        # Previously router-anchored csi01 gets probed...
+        t_router = parse_csi_status(
+            "home/bedroom/csi01/status",
+            {"device_id": "csi01", "location": "bedroom", "status": "online", "role": "wifi_csi", "ip": "192.168.0.85"},
+        )
+        assert t_router is not None
+        reg.update(t_router)
+        self.assertEqual([t.device_id for t in reg.active_targets()], ["csi01"])
+
+        # Switching to 11_peer_local_csi automatically pauses UDP probing for both TX and RX
+        t_rx = parse_csi_status(
+            "home/bedroom/csi01/status",
+            {
+                "device_id": "csi01",
+                "location": "bedroom",
+                "status": "online",
+                "role": "wifi_csi_peer_rx",
+                "link_topology": "peer_local",
+                "fw_name": "11_peer_local_csi",
+                "ip": "192.168.0.85",
+            },
+        )
+        t_tx = parse_csi_status(
+            "home/bathroom/csi02/status",
+            {
+                "device_id": "csi02",
+                "location": "bathroom",
+                "status": "online",
+                "role": "wifi_csi_peer_tx",
+                "link_topology": "peer_local",
+                "fw_name": "11_peer_local_csi",
+                "ip": "192.168.0.250",
+            },
+        )
+        assert t_rx is not None and t_tx is not None
+        self.assertFalse(t_rx.online)
+        self.assertFalse(t_tx.online)
+        reg.update(t_rx)
+        reg.update(t_tx)
+        self.assertEqual(reg.active_targets(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

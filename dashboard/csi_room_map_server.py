@@ -39,6 +39,23 @@ from typing import Any
 
 import paho.mqtt.client as mqtt
 
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from data_pipeline.fusion_rules import (  # noqa: E402
+    CSI_FRESH_S,
+    CSI_STATIONARY_HOLD_WINDOW_S,
+    PIR_CAUSAL_HOLD_S,
+    ROUTER_APEX_WINDOW_S,
+    SENSOR01_FRESH_S,
+    VISION_CAUSAL_HOLD_S,
+    LINK_TOPOLOGY_ROUTER,
+    FusionInputs,
+    evaluate_fusion_snapshot,
+    is_router_anchored,
+)
+
 DEFAULT_HTML_PATH = pathlib.Path(__file__).resolve().parent / "csi_room_map.html"
 
 
@@ -66,6 +83,9 @@ class OnlineCsiNodeState:
         self.online: bool | None = None
         self.ip: str = ""
         self.chip: str = ""
+        self.role: str = ""
+        self.tx_hz: float | None = None
+        self.link_topology: str = LINK_TOPOLOGY_ROUTER
         self.last_seen_epoch: float = 0.0
 
     def reset_baselines(self) -> None:
@@ -100,6 +120,8 @@ class OnlineCsiNodeState:
         self.geometry_tag: str = "NO_CSI_FRAMES"
         self.activity_energy: float = 0.0
         self.last_active_epoch: float = 0.0
+        self.last_motion_epoch: float = 0.0
+        self.last_clean_entry_epoch: float = 0.0
         self.history: collections.deque[dict[str, Any]] = collections.deque(maxlen=240)
 
     def ingest_csi(self, payload: dict[str, Any], now_epoch: float) -> dict[str, Any]:
@@ -110,6 +132,11 @@ class OnlineCsiNodeState:
         csi_frames = int(payload.get("csi_frames") or 0)
         self.csi_frames = csi_frames
         self.baseline_ready = bool(payload.get("baseline_ready", False))
+        if payload.get("link_topology"):
+            new_topo = str(payload["link_topology"]).strip().lower()
+            if new_topo != self.link_topology:
+                self.link_topology = new_topo
+                self.reset_baselines()
 
         inst = payload.get("instant_delta")
         stat = payload.get("static_delta")
@@ -199,6 +226,8 @@ class OnlineCsiNodeState:
         self.is_motion = is_motion
         self.is_stationary = is_stationary
         self.geometry_tag = tag
+        if is_motion:
+            self.last_motion_epoch = now_epoch
 
         # Smooth activity energy (fast attack, smooth decay) for spatial room weighting
         if tag == "DIRECT_LOS_CROSSING":
@@ -256,6 +285,9 @@ class OnlineCsiNodeState:
             "band_mid": round(self.band_mid, 3),
             "band_high": round(self.band_high, 3),
             "geometry_tag": self.geometry_tag,
+            "link_topology": self.link_topology,
+            "role": self.role,
+            "tx_hz": self.tx_hz,
             "energy": decayed_e,
         }
 
@@ -283,6 +315,8 @@ class RealtimeRoomTracker:
             "sound_p2p": 0,
             "rssi_dbm": None,
             "last_seen_epoch": 0.0,
+            "last_acoustic_epoch": 0.0,
+            "last_lux_event_epoch": 0.0,
             "last_event": None,
             "energy": 0.0,
         }
@@ -293,10 +327,16 @@ class RealtimeRoomTracker:
             "last_seen_epoch": 0.0,
             "person_detected": False,
             "person_count": 0,
+            "owner_detected": False,
+            "guest_count": 0,
+            "unverified_person_count": 0,
+            "person_identities": [],
             "max_person_conf": None,
             "cx": None,
             "cy": None,
             "last_vision_epoch": 0.0,
+            "last_person_confirmed_epoch": 0.0,
+            "last_no_person_epoch": 0.0,
         }
 
         # Smooth 2D tracker position in normalized floorplan coordinates (0..10 x 0..7)
@@ -353,7 +393,7 @@ class RealtimeRoomTracker:
                     self.cam01["online"] = online
                     if ip:
                         self.cam01["ip"] = ip
-                elif device_id.startswith("csi") or str(payload.get("role", "")).lower() == "wifi_csi":
+                elif device_id.startswith("csi") or str(payload.get("role", "")).lower().startswith("wifi_csi"):
                     key = f"{location}/{device_id}"
                     node = self.csi_nodes.setdefault(key, OnlineCsiNodeState(location, device_id))
                     prev_online = node.online
@@ -362,6 +402,26 @@ class RealtimeRoomTracker:
                         node.ip = ip
                     if chip:
                         node.chip = chip
+                    role_val = str(payload.get("role") or "").strip().lower()
+                    if role_val:
+                        node.role = role_val
+                    if payload.get("tx_hz") is not None:
+                        try:
+                            node.tx_hz = float(payload["tx_hz"])
+                        except (TypeError, ValueError):
+                            pass
+                    if payload.get("link_topology"):
+                        new_topo = str(payload["link_topology"]).strip().lower()
+                        if new_topo != node.link_topology:
+                            node.link_topology = new_topo
+                            node.reset_baselines()
+                    if node.role == "wifi_csi_peer_tx":
+                        node.is_motion = False
+                        node.is_stationary = False
+                        node.activity_energy = 0.0
+                        node.geometry_tag = "PEER_TX_ACTIVE" if online else "NO_CSI_FRAMES"
+                        if online:
+                            node.last_seen_epoch = now
                     if prev_online is not None and prev_online != online:
                         self._push_event(
                             location.upper(),
@@ -374,6 +434,34 @@ class RealtimeRoomTracker:
                 node = self.csi_nodes.setdefault(key, OnlineCsiNodeState(location, device_id))
                 prev_tag = node.geometry_tag
                 node.ingest_csi(payload, now)
+                if node.is_motion:
+                    s01_fresh = (
+                        self.sensor01["last_seen_epoch"] > 0
+                        and (now - self.sensor01["last_seen_epoch"]) <= SENSOR01_FRESH_S
+                    )
+                    lr_pir_recent = s01_fresh and (
+                        self.sensor01["pir"]
+                        or (
+                            self.sensor01["last_pir_epoch"] > 0
+                            and (now - self.sensor01["last_pir_epoch"]) <= PIR_CAUSAL_HOLD_S
+                        )
+                    )
+                    lr_us_recent = s01_fresh and bool(self.sensor01["is_near_zone"])
+                    cam_recent = (
+                        self.cam01["last_person_confirmed_epoch"] > 0
+                        and (now - self.cam01["last_person_confirmed_epoch"]) <= VISION_CAUSAL_HOLD_S
+                    )
+                    other_key = "bathroom/csi02" if key == "bedroom/csi01" else "bedroom/csi01"
+                    other_node = self.csi_nodes.get(other_key)
+                    other_mot_recent = (
+                        other_node is not None
+                        and other_node.last_motion_epoch > 0
+                        and (now - other_node.last_motion_epoch) <= ROUTER_APEX_WINDOW_S
+                    )
+                    if (not is_router_anchored(node.link_topology)) or (
+                        not lr_pir_recent and not lr_us_recent and not cam_recent and not other_mot_recent
+                    ):
+                        node.last_clean_entry_epoch = now
                 if node.geometry_tag != prev_tag and node.geometry_tag in (
                     "DIRECT_LOS_CROSSING",
                     "OFF_AXIS_MULTIPATH",
@@ -407,12 +495,16 @@ class RealtimeRoomTracker:
                     self.sensor01["light_lux"] = round(float(payload["light_lux"]), 1)
                 if payload.get("sound_level_raw") is not None:
                     self.sensor01["sound_p2p"] = int(payload["sound_level_raw"])
+                    if self.sensor01["sound_p2p"] >= 80:
+                        self.sensor01["last_acoustic_epoch"] = now
                 if payload.get("rssi_dbm") is not None:
                     self.sensor01["rssi_dbm"] = int(payload["rssi_dbm"])
 
                 if channel == "event" and payload.get("event"):
                     ev_name = str(payload["event"])
                     self.sensor01["last_event"] = ev_name
+                    if ev_name == "LIGHT_CHANGE":
+                        self.sensor01["last_lux_event_epoch"] = now
                     if ev_name in ("PIR_MOTION_START", "SOUND_EVENT", "LIGHT_CHANGE"):
                         self._push_event("LIVINGROOM", f"sensor01 {ev_name}", "info")
 
@@ -422,16 +514,32 @@ class RealtimeRoomTracker:
                 self.cam01["last_vision_epoch"] = now
                 self.cam01["person_detected"] = bool(payload.get("person_detected", False))
                 self.cam01["person_count"] = int(payload.get("person_count") or 0)
+                self.cam01["owner_detected"] = bool(payload.get("owner_detected", False))
+                self.cam01["guest_count"] = int(payload.get("guest_count") or 0)
+                self.cam01["unverified_person_count"] = int(payload.get("unverified_person_count") or 0)
+                self.cam01["person_identities"] = list(payload.get("person_identities") or [])
                 self.cam01["max_person_conf"] = payload.get("max_person_conf")
+                if self.cam01["person_detected"]:
+                    self.cam01["last_person_confirmed_epoch"] = now
+                else:
+                    self.cam01["last_no_person_epoch"] = now
                 dets = payload.get("detections") or []
                 person_dets = [d for d in dets if isinstance(d, dict) and d.get("class") == "person"]
                 if person_dets:
                     self.cam01["cx"] = person_dets[0].get("cx")
                     self.cam01["cy"] = person_dets[0].get("cy")
                 if self.cam01["person_detected"]:
+                    id_parts: list[str] = []
+                    if self.cam01["owner_detected"]:
+                        id_parts.append("YOU")
+                    if self.cam01["guest_count"] > 0:
+                        id_parts.append(f"{self.cam01['guest_count']} GUEST" + ("S" if self.cam01["guest_count"] > 1 else ""))
+                    if self.cam01["unverified_person_count"] > 0 and not id_parts:
+                        id_parts.append(f"{self.cam01['unverified_person_count']} UNVERIFIED")
+                    id_tag = " + ".join(id_parts) if id_parts else f"person x{self.cam01['person_count']}"
                     self._push_event(
                         "LIVINGROOM",
-                        f"cam01 YOLO person x{self.cam01['person_count']} (conf={self.cam01['max_person_conf']})",
+                        f"cam01 YOLO {id_tag} ({self.cam01['person_count']} total, conf={self.cam01['max_person_conf']})",
                         "good",
                     )
 
@@ -494,16 +602,23 @@ class RealtimeRoomTracker:
             if bath and bath["geometry_tag"] in ("DIRECT_LOS_CROSSING", "OFF_AXIS_MULTIPATH", "STATIONARY_PRESENCE"):
                 active_evidence.append(f"bathroom:{bath['geometry_tag'].lower()}")
 
-            # Multimodal Fresnel Disambiguation:
+            # Multimodal Fresnel Disambiguation (router-anchored links only):
+            bed_node = self.csi_nodes.get("bedroom/csi01")
+            bath_node = self.csi_nodes.get("bathroom/csi02")
+            bed_is_router = is_router_anchored(bed_node.link_topology if bed_node else LINK_TOPOLOGY_ROUTER)
+            bath_is_router = is_router_anchored(bath_node.link_topology if bath_node else LINK_TOPOLOGY_ROUTER)
+
             # 1) Shared-Router-Apex: Both Router->Bedroom and Router->Bathroom beams spike together
             #    => person is near the shared Router apex in Living Room / Central Hallway!
             both_beams_active = (
-                w_bed >= 1.8
+                bed_is_router
+                and bath_is_router
+                and w_bed >= 1.8
                 and w_bath >= 1.8
                 and (min(w_bed, w_bath) / max(w_bed, w_bath)) >= 0.45
             )
             # 2) Living Room sensor01/cam01 priority: PIR/ultrasonic/YOLO actively confirms Living Room,
-            #    so simultaneous CSI ripple is crossing the living-room half of the RF beam.
+            #    so simultaneous router-anchored CSI ripple is crossing the living-room half of the RF beam.
             lr_confirmed = (w_lr >= 1.5)
 
             w_bed_eff = w_bed
@@ -517,11 +632,71 @@ class RealtimeRoomTracker:
                 w_bath_eff = w_bath * 0.20
                 disambiguation = "shared_router_apex"
                 active_evidence.append("fusion:shared_router_apex")
-            elif lr_confirmed and (w_bed >= 0.8 or w_bath >= 0.8):
-                w_bed_eff = w_bed * 0.25
-                w_bath_eff = w_bath * 0.25
+            elif lr_confirmed and ((bed_is_router and w_bed >= 0.8) or (bath_is_router and w_bath >= 0.8)):
+                if bed_is_router:
+                    w_bed_eff = w_bed * 0.25
+                if bath_is_router:
+                    w_bath_eff = w_bath * 0.25
                 disambiguation = "livingroom_sensor_priority"
                 active_evidence.append("fusion:livingroom_near_beam")
+
+            # Phase 6 Transparent Rule-Based Fusion Parity (identical spec to gold.fused_home_timeline)
+            lr_online_f = s01_age <= SENSOR01_FRESH_S
+            cam_person_age = (
+                now - self.cam01["last_person_confirmed_epoch"]
+                if self.cam01["last_person_confirmed_epoch"]
+                else 999.0
+            )
+            cam_no_person_age = (
+                now - self.cam01["last_no_person_epoch"]
+                if self.cam01["last_no_person_epoch"]
+                else 999.0
+            )
+            cam_online_f = bool(self.cam01["online"]) or cam_age <= 10.0
+            cam_confirmed_f = cam_person_age <= VISION_CAUSAL_HOLD_S
+            cam_neg_f = (not cam_confirmed_f) and (cam_no_person_age <= VISION_CAUSAL_HOLD_S)
+
+            bed_age = (now - bed_node.last_seen_epoch) if (bed_node and bed_node.last_seen_epoch > 0) else 999.0
+            bath_age = (now - bath_node.last_seen_epoch) if (bath_node and bath_node.last_seen_epoch > 0) else 999.0
+            bed_online_f = bool(bed_node and bed_node.baseline_ready and bed_node.csi_frames > 0 and bed_age <= CSI_FRESH_S)
+            bath_online_f = bool(bath_node and bath_node.baseline_ready and bath_node.csi_frames > 0 and bath_age <= CSI_FRESH_S)
+
+            bed_mot_age = (now - bed_node.last_motion_epoch) if (bed_node and bed_node.last_motion_epoch > 0) else 999.0
+            bath_mot_age = (now - bath_node.last_motion_epoch) if (bath_node and bath_node.last_motion_epoch > 0) else 999.0
+            bed_entry_age = (now - bed_node.last_clean_entry_epoch) if (bed_node and bed_node.last_clean_entry_epoch > 0) else 999.0
+            bath_entry_age = (now - bath_node.last_clean_entry_epoch) if (bath_node and bath_node.last_clean_entry_epoch > 0) else 999.0
+
+            ac_age = (now - self.sensor01["last_acoustic_epoch"]) if self.sensor01["last_acoustic_epoch"] else 999.0
+            lux_ev_age = (now - self.sensor01["last_lux_event_epoch"]) if self.sensor01["last_lux_event_epoch"] else 999.0
+
+            fusion_decision = evaluate_fusion_snapshot(
+                FusionInputs(
+                    lr_online=lr_online_f,
+                    cam_online=cam_online_f,
+                    bed_online=bed_online_f,
+                    bath_online=bath_online_f,
+                    lr_pir=lr_online_f and (bool(self.sensor01["pir"]) or pir_age <= PIR_CAUSAL_HOLD_S),
+                    lr_ultrasonic_near=lr_online_f and bool(self.sensor01["is_near_zone"]),
+                    lr_acoustic_real=lr_online_f and (ac_age <= 1.0 or (self.sensor01["sound_p2p"] or 0) >= 80),
+                    lr_lux_change=lr_online_f and lux_ev_age <= 1.0,
+                    lr_light_lux=self.sensor01["light_lux"] if lr_online_f else None,
+                    cam_person_confirmed=cam_confirmed_f,
+                    cam_checked_no_person=cam_neg_f,
+                    cam_person_count=int(self.cam01["person_count"] or 0) if cam_confirmed_f else 0,
+                    bed_topology=bed_node.link_topology if bed_node else LINK_TOPOLOGY_ROUTER,
+                    bed_motion=bed_online_f and bool(bed_node and bed_node.is_motion),
+                    bed_motion_recent_1s=bed_online_f and bed_mot_age <= ROUTER_APEX_WINDOW_S,
+                    bed_direct_los=bed_online_f and bool(bed_node and bed_node.geometry_tag == "DIRECT_LOS_CROSSING"),
+                    bed_stationary=bed_online_f and bool(bed_node and bed_node.is_stationary),
+                    bed_clean_entry_30s=1.0 <= bed_entry_age <= CSI_STATIONARY_HOLD_WINDOW_S,
+                    bath_topology=bath_node.link_topology if bath_node else LINK_TOPOLOGY_ROUTER,
+                    bath_motion=bath_online_f and bool(bath_node and bath_node.is_motion),
+                    bath_motion_recent_1s=bath_online_f and bath_mot_age <= ROUTER_APEX_WINDOW_S,
+                    bath_direct_los=bath_online_f and bool(bath_node and bath_node.geometry_tag == "DIRECT_LOS_CROSSING"),
+                    bath_stationary=bath_online_f and bool(bath_node and bath_node.is_stationary),
+                    bath_clean_entry_30s=1.0 <= bath_entry_age <= CSI_STATIONARY_HOLD_WINDOW_S,
+                )
+            )
 
             total_w = w_lr + w_apex + w_bed_eff + w_bath_eff
             active_room = "quiet"
@@ -547,23 +722,30 @@ class RealtimeRoomTracker:
                 dom_room, _dom_w = max(weights, key=lambda kv: kv[1])
                 active_room = dom_room
 
-                if dom_room == "livingroom" and both_beams_active and not lr_confirmed:
+                if fusion_decision.decision_rule == "R1_MULTI_ROOM_LOCAL_CONCURRENT":
+                    zone_label = "MULTI-ROOM (Living Room + Bedroom/Bath Peer Link)"
+                    unc = 0.85
+                elif dom_room == "livingroom" and both_beams_active and not lr_confirmed:
                     zone_label = "LIVING ROOM / HALL (Shared Router Apex)"
                     unc = 0.95
-                elif dom_room == "livingroom" and lr_confirmed and (w_bed >= 1.5 or w_bath >= 1.5):
+                elif dom_room == "livingroom" and lr_confirmed and ((bed_is_router and w_bed >= 1.5) or (bath_is_router and w_bath >= 1.5)):
                     zone_label = "LIVING ROOM (Crossing Near RF Beam)"
                     unc = 0.80
                 elif dom_room == "livingroom":
                     zone_label = "LIVING ROOM (Near Sensor)" if self.sensor01["is_near_zone"] else "LIVING ROOM"
                     unc = 0.65 if self.sensor01["is_near_zone"] else 1.05
                 elif dom_room == "bedroom" and bed and bed["geometry_tag"] == "DIRECT_LOS_CROSSING":
-                    zone_label = "BEDROOM DOORWAY (Direct LOS)"
+                    zone_label = (
+                        "BEDROOM ↔ BATHROOM (Peer Local LOS)"
+                        if not bed_is_router
+                        else "BEDROOM DOORWAY (Direct LOS)"
+                    )
                     unc = 0.72
                 elif dom_room == "bathroom" and bath and bath["geometry_tag"] == "DIRECT_LOS_CROSSING":
                     zone_label = "BATHROOM DOORWAY (Direct LOS)"
                     unc = 0.72
                 elif dom_room == "bedroom":
-                    zone_label = "BEDROOM"
+                    zone_label = "BEDROOM / BATHROOM (Peer Local)" if not bed_is_router else "BEDROOM"
                     unc = 1.15 if (bed and bed["geometry_tag"] == "OFF_AXIS_MULTIPATH") else 1.35
                 else:
                     zone_label = "BATHROOM"
@@ -620,6 +802,7 @@ class RealtimeRoomTracker:
                     "zone": self.estimated_zone,
                     "uncertainty_r": self.uncertainty_r,
                     "evidence": active_evidence,
+                    "fusion": fusion_decision.to_dict(),
                 },
                 "sensor01": {
                     "online": self.sensor01["online"],
@@ -638,6 +821,10 @@ class RealtimeRoomTracker:
                     "ip": self.cam01["ip"],
                     "person_detected": self.cam01["person_detected"],
                     "person_count": self.cam01["person_count"],
+                    "owner_detected": self.cam01["owner_detected"],
+                    "guest_count": self.cam01["guest_count"],
+                    "unverified_person_count": self.cam01["unverified_person_count"],
+                    "person_identities": self.cam01["person_identities"],
                     "max_person_conf": self.cam01["max_person_conf"],
                 },
                 "csi": csi_dicts,

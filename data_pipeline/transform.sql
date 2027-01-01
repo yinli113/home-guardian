@@ -446,6 +446,22 @@ WITH parsed AS (
         COALESCE(TRY_CAST(json_extract_string(payload_json, '$.person_count') AS INTEGER), 0) AS person_count,
         COALESCE(TRY_CAST(json_extract_string(payload_json, '$.object_count') AS INTEGER), 0) AS object_count,
         TRY_CAST(json_extract_string(payload_json, '$.max_person_conf') AS DOUBLE) AS max_person_conf,
+        COALESCE(TRY_CAST(json_extract_string(payload_json, '$.identity_enabled') AS BOOLEAN), FALSE) AS identity_enabled,
+        COALESCE(TRY_CAST(json_extract_string(payload_json, '$.owner_detected') AS BOOLEAN), FALSE) AS owner_detected,
+        TRY_CAST(json_extract_string(payload_json, '$.owner_max_similarity') AS DOUBLE) AS owner_max_similarity,
+        COALESCE(TRY_CAST(json_extract_string(payload_json, '$.guest_count') AS INTEGER), 0) AS guest_count,
+        COALESCE(
+            TRY_CAST(json_extract_string(payload_json, '$.unverified_person_count') AS INTEGER),
+            COALESCE(TRY_CAST(json_extract_string(payload_json, '$.person_count') AS INTEGER), 0)
+        ) AS unverified_person_count,
+        COALESCE(
+            TRY_CAST(json_extract_string(payload_json, '$.min_guests_implied') AS INTEGER),
+            GREATEST(0, COALESCE(TRY_CAST(json_extract_string(payload_json, '$.person_count') AS INTEGER), 0) - 1)
+        ) AS min_guests_implied,
+        COALESCE(
+            CAST(json_extract(payload_json, '$.person_identities') AS VARCHAR[]),
+            CAST([] AS VARCHAR[])
+        ) AS person_identities,
         COALESCE(
             CAST(json_extract(payload_json, '$.detected_classes') AS VARCHAR[]),
             CAST([] AS VARCHAR[])
@@ -520,6 +536,13 @@ SELECT
     person_count,
     object_count,
     max_person_conf,
+    identity_enabled,
+    owner_detected,
+    owner_max_similarity,
+    guest_count,
+    unverified_person_count,
+    min_guests_implied,
+    person_identities,
     detected_classes,
     primary_person_cx,
     primary_person_cy,
@@ -544,6 +567,7 @@ WITH parsed AS (
         COALESCE(json_extract_string(payload_json, '$.schema_version'), 'unknown') AS schema_version,
         COALESCE(json_extract_string(payload_json, '$.location'), split_part(topic, '/', 2)) AS location,
         COALESCE(json_extract_string(payload_json, '$.device_id'), split_part(topic, '/', 3)) AS device_id,
+        COALESCE(lower(json_extract_string(payload_json, '$.link_topology')), 'router_anchored') AS link_topology,
         TRY_CAST(json_extract_string(payload_json, '$.sequence_id') AS BIGINT) AS sequence_id,
         TRY_CAST(json_extract_string(payload_json, '$.uptime_ms') AS BIGINT) AS uptime_ms,
         TRY_CAST(json_extract_string(payload_json, '$.utc_iso8601') AS TIMESTAMPTZ) AS device_utc_ts,
@@ -784,6 +808,7 @@ SELECT
         WHEN is_csi_stationary THEN 'STATIONARY_PRESENCE'
         ELSE 'QUIET'
     END AS csi_geometry_tag,
+    link_topology,
     ingestion_source
 FROM classified
 ORDER BY location, device_id, event_ts, sequence_id;
@@ -1513,3 +1538,1124 @@ LEFT JOIN sensor_room s ON k.location = s.location AND k.window_start = s.window
 LEFT JOIN vision_room v ON k.location = v.location AND k.window_start = v.window_start
 LEFT JOIN csi_room c ON k.location = c.location AND k.window_start = c.window_start
 ORDER BY k.window_start, k.location;
+
+-- ============================================================================
+-- GOLD 9: Phase 6 Whole-Home 1-Second Transparent Rule-Based Fusion Timeline
+-- Mirrors data_pipeline/fusion_rules.py (spec v1.0) identically for 100%
+-- batch-vs-realtime parity, zero fabricated confidence scores, explicit node
+-- availability, lighting-aware camera weighting, and link_topology awareness.
+-- ============================================================================
+CREATE OR REPLACE TABLE gold.fused_home_timeline AS
+WITH active_secs AS (
+    SELECT date_trunc('second', sort_ts) AS bucket_ts FROM silver.sensor_readings
+    UNION
+    SELECT date_trunc('second', event_ts) AS bucket_ts FROM silver.csi_readings
+    UNION
+    SELECT date_trunc('second', event_ts) AS bucket_ts FROM silver.vision_detections
+),
+s01_sec AS (
+    SELECT
+        date_trunc('second', sort_ts) AS bucket_ts,
+        BOOL_OR(NOT is_warmup) AS s01_any_non_warmup,
+        BOOL_OR(NOT is_warmup AND (COALESCE(pir, FALSE) OR event_type = 'PIR_MOTION_START')) AS s01_pir_raw,
+        BOOL_OR(
+            NOT is_warmup
+            AND (COALESCE(is_near_zone, FALSE) OR distance_filter_tag IN ('STEP_ENTER', 'FAST_CROSSING'))
+        ) AS s01_us_raw,
+        BOOL_OR(NOT is_warmup AND COALESCE(is_acoustic_real, FALSE)) AS s01_ac_raw,
+        BOOL_OR(NOT is_warmup AND event_type = 'LIGHT_CHANGE') AS s01_lux_ev_raw,
+        AVG(light_lux) FILTER (WHERE NOT is_warmup AND light_lux IS NOT NULL) AS s01_lux_val
+    FROM silver.sensor_readings
+    WHERE location = 'livingroom'
+    GROUP BY 1
+),
+csi_lr_sec AS (
+    SELECT
+        date_trunc('second', event_ts) AS bucket_ts,
+        BOOL_OR(baseline_ready AND csi_frames > 0 AND (is_csi_motion OR is_csi_stationary)) AS lr_csi_active_raw
+    FROM silver.csi_readings
+    WHERE location = 'livingroom'
+    GROUP BY 1
+),
+csi_bed_sec AS (
+    SELECT
+        date_trunc('second', event_ts) AS bucket_ts,
+        BOOL_OR(baseline_ready AND csi_frames > 0) AS bed_ready,
+        ANY_VALUE(link_topology) AS bed_topology_raw,
+        BOOL_OR(baseline_ready AND csi_frames > 0 AND is_csi_motion) AS bed_motion_raw,
+        BOOL_OR(baseline_ready AND csi_frames > 0 AND csi_geometry_tag = 'DIRECT_LOS_CROSSING') AS bed_los_raw,
+        BOOL_OR(baseline_ready AND csi_frames > 0 AND is_csi_stationary) AS bed_stat_raw
+    FROM silver.csi_readings
+    WHERE location = 'bedroom'
+    GROUP BY 1
+),
+csi_bath_sec AS (
+    SELECT
+        date_trunc('second', event_ts) AS bucket_ts,
+        BOOL_OR(baseline_ready AND csi_frames > 0) AS bath_ready,
+        ANY_VALUE(link_topology) AS bath_topology_raw,
+        BOOL_OR(baseline_ready AND csi_frames > 0 AND is_csi_motion) AS bath_motion_raw,
+        BOOL_OR(baseline_ready AND csi_frames > 0 AND csi_geometry_tag = 'DIRECT_LOS_CROSSING') AS bath_los_raw,
+        BOOL_OR(baseline_ready AND csi_frames > 0 AND is_csi_stationary) AS bath_stat_raw
+    FROM silver.csi_readings
+    WHERE location = 'bathroom'
+    GROUP BY 1
+),
+vis_sec AS (
+    SELECT
+        date_trunc('second', event_ts) AS bucket_ts,
+        TRUE AS vis_any,
+        BOOL_OR(person_detected) AS vis_person_true,
+        BOOL_OR(NOT person_detected) AS vis_person_false,
+        MAX(person_count) AS vis_max_count
+    FROM silver.vision_detections
+    WHERE location = 'livingroom'
+    GROUP BY 1
+),
+cam_lwt AS (
+    SELECT
+        event_ts AS lwt_ts,
+        status AS cam_lwt_status
+    FROM silver.device_status
+    WHERE location = 'livingroom'
+      AND device_id = 'cam01'
+    ORDER BY event_ts
+),
+base_grid AS (
+    SELECT
+        a.bucket_ts,
+        s.s01_any_non_warmup,
+        s.s01_pir_raw,
+        s.s01_us_raw,
+        s.s01_ac_raw,
+        s.s01_lux_ev_raw,
+        s.s01_lux_val,
+        clr.lr_csi_active_raw,
+        cb.bed_ready,
+        cb.bed_topology_raw,
+        cb.bed_motion_raw,
+        cb.bed_los_raw,
+        cb.bed_stat_raw,
+        ct.bath_ready,
+        ct.bath_topology_raw,
+        ct.bath_motion_raw,
+        ct.bath_los_raw,
+        ct.bath_stat_raw,
+        v.vis_any,
+        v.vis_person_true,
+        v.vis_person_false,
+        v.vis_max_count,
+        (l.cam_lwt_status = 'online'
+         AND EXTRACT(EPOCH FROM (a.bucket_ts - l.lwt_ts)) <= 21600.0) AS cam_lwt_online
+    FROM active_secs a
+    LEFT JOIN s01_sec s ON a.bucket_ts = s.bucket_ts
+    LEFT JOIN csi_lr_sec clr ON a.bucket_ts = clr.bucket_ts
+    LEFT JOIN csi_bed_sec cb ON a.bucket_ts = cb.bucket_ts
+    LEFT JOIN csi_bath_sec ct ON a.bucket_ts = ct.bucket_ts
+    LEFT JOIN vis_sec v ON a.bucket_ts = v.bucket_ts
+    ASOF LEFT JOIN cam_lwt l ON a.bucket_ts >= l.lwt_ts
+),
+causal_windows AS (
+    SELECT
+        *,
+        MAX(CASE WHEN s01_any_non_warmup THEN bucket_ts END) OVER (
+            ORDER BY bucket_ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS last_s01_ts,
+        MAX(CASE WHEN s01_pir_raw THEN bucket_ts END) OVER (
+            ORDER BY bucket_ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS last_lr_pir_ts,
+        MAX(CASE WHEN s01_us_raw THEN bucket_ts END) OVER (
+            ORDER BY bucket_ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS last_lr_us_ts,
+        LAST_VALUE(s01_lux_val IGNORE NULLS) OVER (
+            ORDER BY bucket_ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS last_s01_lux,
+        MAX(CASE WHEN bed_ready THEN bucket_ts END) OVER (
+            ORDER BY bucket_ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS last_bed_ts,
+        LAST_VALUE(bed_topology_raw IGNORE NULLS) OVER (
+            ORDER BY bucket_ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS last_bed_topology,
+        MAX(CASE WHEN bed_motion_raw THEN bucket_ts END) OVER (
+            ORDER BY bucket_ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS last_bed_motion_ts,
+        MAX(CASE WHEN bath_ready THEN bucket_ts END) OVER (
+            ORDER BY bucket_ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS last_bath_ts,
+        LAST_VALUE(bath_topology_raw IGNORE NULLS) OVER (
+            ORDER BY bucket_ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS last_bath_topology,
+        MAX(CASE WHEN bath_motion_raw THEN bucket_ts END) OVER (
+            ORDER BY bucket_ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS last_bath_motion_ts,
+        MAX(CASE WHEN vis_any THEN bucket_ts END) OVER (
+            ORDER BY bucket_ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS last_vis_any_ts,
+        MAX(CASE WHEN vis_person_true THEN bucket_ts END) OVER (
+            ORDER BY bucket_ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS last_vis_person_ts,
+        MAX(CASE WHEN vis_person_false THEN bucket_ts END) OVER (
+            ORDER BY bucket_ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS last_vis_false_ts,
+        MAX(CASE WHEN vis_person_true THEN vis_max_count ELSE 0 END) OVER (
+            ORDER BY bucket_ts RANGE BETWEEN INTERVAL '5 SECONDS' PRECEDING AND CURRENT ROW
+        ) AS vis_max_count_5s
+    FROM base_grid
+),
+normalized AS (
+    SELECT
+        bucket_ts,
+        (last_s01_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_s01_ts)) <= 5.0) AS lr_online,
+        (COALESCE(cam_lwt_online, FALSE)
+         OR (last_vis_any_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_vis_any_ts)) <= 10.0)) AS cam_online,
+        (last_bed_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_bed_ts)) <= 3.0) AS bed_online,
+        (last_bath_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_bath_ts)) <= 3.0) AS bath_online,
+
+        -- Living room causal sensor signals
+        (last_s01_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_s01_ts)) <= 5.0
+         AND last_lr_pir_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_lr_pir_ts)) <= 2.0) AS lr_pir,
+        (last_s01_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_s01_ts)) <= 5.0
+         AND CASE
+                 WHEN COALESCE(s01_any_non_warmup, FALSE) THEN COALESCE(s01_us_raw, FALSE)
+                 ELSE (last_lr_us_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_lr_us_ts)) <= 2.0)
+             END) AS lr_ultrasonic_near,
+        (last_s01_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_s01_ts)) <= 5.0
+         AND COALESCE(s01_ac_raw, FALSE)) AS lr_acoustic_real,
+        (last_s01_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_s01_ts)) <= 5.0
+         AND COALESCE(s01_lux_ev_raw, FALSE)) AS lr_lux_change,
+        CASE
+            WHEN last_s01_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_s01_ts)) <= 5.0
+                 AND last_s01_lux IS NOT NULL
+                THEN ROUND(last_s01_lux, 1)
+            ELSE NULL
+        END AS lr_light_lux,
+        COALESCE(lr_csi_active_raw, FALSE) AS lr_csi_active,
+
+        -- Vision causal 5 s lookback (asymmetric confirmatory)
+        (last_vis_person_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_vis_person_ts)) <= 5.0) AS cam_person_confirmed,
+        (NOT (last_vis_person_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_vis_person_ts)) <= 5.0)
+         AND last_vis_false_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_vis_false_ts)) <= 5.0) AS cam_checked_no_person,
+        CASE
+            WHEN last_vis_person_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_vis_person_ts)) <= 5.0
+                THEN GREATEST(1, COALESCE(vis_max_count_5s, 1))
+            ELSE 0
+        END AS cam_person_count,
+
+        -- Bedroom CSI
+        COALESCE(bed_topology_raw, last_bed_topology, 'router_anchored') AS bed_topology,
+        (last_bed_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_bed_ts)) <= 3.0
+         AND COALESCE(bed_motion_raw, FALSE)) AS bed_motion,
+        (last_bed_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_bed_ts)) <= 3.0
+         AND last_bed_motion_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_bed_motion_ts)) <= 1.0) AS bed_motion_recent_1s,
+        (last_bed_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_bed_ts)) <= 3.0
+         AND COALESCE(bed_motion_raw, FALSE) AND COALESCE(bed_los_raw, FALSE)) AS bed_direct_los,
+        (last_bed_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_bed_ts)) <= 3.0
+         AND NOT COALESCE(bed_motion_raw, FALSE) AND COALESCE(bed_stat_raw, FALSE)) AS bed_stationary,
+
+        -- Bathroom CSI
+        COALESCE(bath_topology_raw, last_bath_topology, 'router_anchored') AS bath_topology,
+        (last_bath_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_bath_ts)) <= 3.0
+         AND COALESCE(bath_motion_raw, FALSE)) AS bath_motion,
+        (last_bath_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_bath_ts)) <= 3.0
+         AND last_bath_motion_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_bath_motion_ts)) <= 1.0) AS bath_motion_recent_1s,
+        (last_bath_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_bath_ts)) <= 3.0
+         AND COALESCE(bath_motion_raw, FALSE) AND COALESCE(bath_los_raw, FALSE)) AS bath_direct_los,
+        (last_bath_ts IS NOT NULL AND EXTRACT(EPOCH FROM (bucket_ts - last_bath_ts)) <= 3.0
+         AND NOT COALESCE(bath_motion_raw, FALSE) AND COALESCE(bath_stat_raw, FALSE)) AS bath_stationary
+    FROM causal_windows
+),
+with_clean_entry_mark AS (
+    SELECT
+        *,
+        (bed_motion AND (
+            bed_topology != 'router_anchored'
+            OR (NOT lr_pir AND NOT lr_ultrasonic_near AND NOT cam_person_confirmed
+                AND NOT lr_csi_active AND NOT bath_motion_recent_1s)
+        )) AS is_bed_clean_entry,
+        (bath_motion AND (
+            bath_topology != 'router_anchored'
+            OR (NOT lr_pir AND NOT lr_ultrasonic_near AND NOT cam_person_confirmed
+                AND NOT lr_csi_active AND NOT bed_motion_recent_1s)
+        )) AS is_bath_clean_entry
+    FROM normalized
+),
+with_clean_entry AS (
+    SELECT
+        *,
+        MAX(CASE WHEN is_bed_clean_entry THEN bucket_ts END) OVER (
+            ORDER BY bucket_ts ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+        ) AS last_bed_clean_entry_ts,
+        MAX(CASE WHEN is_bath_clean_entry THEN bucket_ts END) OVER (
+            ORDER BY bucket_ts ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+        ) AS last_bath_clean_entry_ts
+    FROM with_clean_entry_mark
+),
+derived AS (
+    SELECT
+        *,
+        (last_bed_clean_entry_ts IS NOT NULL
+         AND EXTRACT(EPOCH FROM (bucket_ts - last_bed_clean_entry_ts)) BETWEEN 1.0 AND 30.0) AS bed_clean_entry_30s,
+        (last_bath_clean_entry_ts IS NOT NULL
+         AND EXTRACT(EPOCH FROM (bucket_ts - last_bath_clean_entry_ts)) BETWEEN 1.0 AND 30.0) AS bath_clean_entry_30s,
+        CASE
+            WHEN lr_light_lux IS NULL THEN 'UNKNOWN'
+            WHEN lr_light_lux < 5.0 THEN 'PITCH_DARK'
+            WHEN lr_light_lux < 20.0 THEN 'DIM'
+            WHEN lr_light_lux < 80.0 THEN 'MODERATE'
+            ELSE 'LIT'
+        END AS lighting_regime,
+        (bed_topology = 'router_anchored') AS bed_router,
+        (bath_topology = 'router_anchored') AS bath_router
+    FROM with_clean_entry
+),
+flags AS (
+    SELECT
+        *,
+        (NOT cam_online OR lighting_regime IN ('PITCH_DARK', 'DIM')) AS vision_context_degraded,
+        (CAST(lr_pir AS INTEGER) + CAST(lr_ultrasonic_near AS INTEGER)
+         + CAST(lr_acoustic_real AS INTEGER) + CAST(lr_csi_active AS INTEGER)) AS lr_non_vision_count,
+        (cam_person_confirmed OR lr_pir OR lr_ultrasonic_near OR lr_csi_active) AS lr_strong_present,
+        (bed_motion OR bed_stationary) AS bed_active,
+        (bath_motion OR bath_stationary) AS bath_active,
+        (bed_router AND (bed_motion OR bed_stationary)) AS bed_bleed,
+        (bath_router AND (bath_motion OR bath_stationary)) AS bath_bleed,
+        ((NOT bed_router) AND (bed_motion OR bed_stationary)) AS bed_local_active,
+        ((NOT bath_router) AND (bath_motion OR bath_stationary)) AS bath_local_active,
+        (bed_router AND bath_router AND (
+            (bed_motion AND (bath_motion OR bath_motion_recent_1s))
+            OR (bath_motion AND (bed_motion OR bed_motion_recent_1s))
+        )) AS both_router_motion,
+        (bed_motion AND (NOT bath_motion OR ((NOT bed_router) AND bath_router))) AS bed_motion_priority,
+        (bed_stationary AND ((NOT bed_router) OR bed_clean_entry_30s)) AS bed_stat_held,
+        (bath_stationary AND ((NOT bath_router) OR bath_clean_entry_30s)) AS bath_stat_held
+    FROM derived
+),
+tagged AS (
+    SELECT
+        *,
+        (CAST(lr_strong_present AS INTEGER) + CAST(bed_local_active AS INTEGER) + CAST(bath_local_active AS INTEGER)) AS local_room_count,
+        (bath_motion AND NOT bed_motion_priority) AS bath_motion_priority,
+        list_filter(
+            [
+                CASE WHEN lr_online THEN 'livingroom:pir' END,
+                CASE WHEN lr_online THEN 'livingroom:ultrasonic' END,
+                CASE WHEN lr_online THEN 'livingroom:acoustic' END,
+                CASE WHEN lr_online THEN 'livingroom:lux' END,
+                CASE WHEN cam_online AND vision_context_degraded THEN 'livingroom:cam_yolo_degraded'
+                     WHEN cam_online THEN 'livingroom:cam_yolo' END,
+                CASE WHEN bed_online AND bed_router THEN 'bedroom:csi_router'
+                     WHEN bed_online THEN 'bedroom:csi_local' END,
+                CASE WHEN bath_online AND bath_router THEN 'bathroom:csi_router'
+                     WHEN bath_online THEN 'bathroom:csi_local' END
+            ],
+            lambda x: x IS NOT NULL
+        ) AS available_modalities,
+        list_filter(
+            [
+                CASE WHEN cam_person_confirmed THEN 'livingroom:cam_yolo' END,
+                CASE WHEN lr_pir THEN 'livingroom:pir' END,
+                CASE WHEN lr_ultrasonic_near THEN 'livingroom:ultrasonic' END,
+                CASE WHEN lr_acoustic_real THEN 'livingroom:acoustic' END,
+                CASE WHEN lr_csi_active THEN 'livingroom:wifi_csi' END
+            ],
+            lambda x: x IS NOT NULL
+        ) AS lr_active_modalities,
+        list_filter(
+            [
+                CASE WHEN bed_bleed AND bed_motion THEN 'bedroom:csi_router_motion_bleed'
+                     WHEN bed_bleed THEN 'bedroom:csi_router_stationary_bleed' END,
+                CASE WHEN bath_bleed AND bath_motion THEN 'bathroom:csi_router_motion_bleed'
+                     WHEN bath_bleed THEN 'bathroom:csi_router_stationary_bleed' END
+            ],
+            lambda x: x IS NOT NULL
+        ) AS router_bleed_conflicts,
+        list_filter(
+            [
+                CASE WHEN cam_checked_no_person AND NOT cam_person_confirmed AND NOT vision_context_degraded
+                     THEN 'livingroom:cam_yolo_negative' END
+            ],
+            lambda x: x IS NOT NULL
+        ) AS vision_neg_conflict,
+        CASE
+            WHEN bed_motion AND bed_router AND bed_direct_los THEN 'bedroom:csi_router_direct_los'
+            WHEN bed_motion AND bed_router THEN 'bedroom:csi_router_motion'
+            WHEN bed_motion AND bed_direct_los THEN 'bedroom:csi_local_direct_los'
+            WHEN bed_motion THEN 'bedroom:csi_local_motion'
+            WHEN bed_router THEN 'bedroom:csi_router_stationary'
+            ELSE 'bedroom:csi_local_stationary'
+        END AS bed_csi_tag,
+        CASE
+            WHEN bath_motion AND bath_router AND bath_direct_los THEN 'bathroom:csi_router_direct_los'
+            WHEN bath_motion AND bath_router THEN 'bathroom:csi_router_motion'
+            WHEN bath_motion AND bath_direct_los THEN 'bathroom:csi_local_direct_los'
+            WHEN bath_motion THEN 'bathroom:csi_local_motion'
+            WHEN bath_router THEN 'bathroom:csi_router_stationary'
+            ELSE 'bathroom:csi_local_stationary'
+        END AS bath_csi_tag
+    FROM flags
+),
+decided AS (
+    SELECT
+        *,
+        CASE
+            WHEN NOT (lr_online OR cam_online OR bed_online OR bath_online) THEN 'R0_NO_HEALTHY_SENSORS'
+            WHEN local_room_count >= 2 THEN 'R1_MULTI_ROOM_LOCAL_CONCURRENT'
+            WHEN cam_person_confirmed THEN 'R1_LR_VISION_CONFIRMED'
+            WHEN lr_non_vision_count >= 2 THEN 'R2_LR_MULTIMODAL'
+            WHEN both_router_motion THEN 'R3_SHARED_ROUTER_APEX'
+            WHEN lr_pir AND (bed_bleed OR bath_bleed) THEN 'R4b_LR_PIR_SUPPRESSES_CSI_BLEED'
+            WHEN lr_pir THEN 'R4_LR_PIR_PRIORITY'
+            WHEN (lr_ultrasonic_near OR lr_csi_active) AND (bed_bleed OR bath_bleed) THEN 'R5b_LR_STATIONARY_SUPPRESSES_CSI_BLEED'
+            WHEN (lr_ultrasonic_near OR lr_csi_active) THEN 'R5_LR_STATIONARY_NEAR'
+            WHEN bed_motion_priority THEN 'R6_BEDROOM_CSI_MOTION'
+            WHEN bath_motion_priority THEN 'R7_BATHROOM_CSI_MOTION'
+            WHEN bed_stat_held AND NOT bath_stat_held THEN 'R8a_BEDROOM_CSI_STATIONARY_HOLD'
+            WHEN bath_stat_held AND NOT bed_stat_held THEN 'R8b_BATHROOM_CSI_STATIONARY_HOLD'
+            WHEN bed_stationary OR bath_stationary THEN 'R8c_CSI_STATIC_DRIFT_CANDIDATE'
+            WHEN lr_acoustic_real OR lr_lux_change THEN 'R9_AMBIENT_OR_ACOUSTIC_ONLY'
+            ELSE 'R10_ALL_ONLINE_QUIET'
+        END AS decision_rule
+    FROM tagged
+)
+SELECT
+    bucket_ts,
+    '1.0' AS spec_version,
+    CASE decision_rule
+        WHEN 'R0_NO_HEALTHY_SENSORS' THEN 'unknown'
+        WHEN 'R1_MULTI_ROOM_LOCAL_CONCURRENT' THEN 'multi_room'
+        WHEN 'R1_LR_VISION_CONFIRMED' THEN 'livingroom'
+        WHEN 'R2_LR_MULTIMODAL' THEN 'livingroom'
+        WHEN 'R3_SHARED_ROUTER_APEX' THEN 'livingroom_router_zone'
+        WHEN 'R4b_LR_PIR_SUPPRESSES_CSI_BLEED' THEN 'livingroom'
+        WHEN 'R4_LR_PIR_PRIORITY' THEN 'livingroom'
+        WHEN 'R5b_LR_STATIONARY_SUPPRESSES_CSI_BLEED' THEN 'livingroom'
+        WHEN 'R5_LR_STATIONARY_NEAR' THEN 'livingroom'
+        WHEN 'R6_BEDROOM_CSI_MOTION' THEN 'bedroom'
+        WHEN 'R7_BATHROOM_CSI_MOTION' THEN 'bathroom'
+        WHEN 'R8a_BEDROOM_CSI_STATIONARY_HOLD' THEN 'bedroom'
+        WHEN 'R8b_BATHROOM_CSI_STATIONARY_HOLD' THEN 'bathroom'
+        WHEN 'R8c_CSI_STATIC_DRIFT_CANDIDATE' THEN 'ambiguous'
+        WHEN 'R9_AMBIENT_OR_ACOUSTIC_ONLY' THEN 'livingroom'
+        ELSE 'none'
+    END AS dominant_room,
+    CASE decision_rule
+        WHEN 'R0_NO_HEALTHY_SENSORS' THEN 'NO_DATA'
+        WHEN 'R1_MULTI_ROOM_LOCAL_CONCURRENT' THEN 'OCCUPIED_MULTI_ROOM'
+        WHEN 'R1_LR_VISION_CONFIRMED' THEN 'OCCUPIED_CONFIRMED'
+        WHEN 'R2_LR_MULTIMODAL' THEN CASE WHEN lr_pir THEN 'OCCUPIED_ACTIVE' ELSE 'OCCUPIED_STATIONARY' END
+        WHEN 'R3_SHARED_ROUTER_APEX' THEN 'ACTIVE_CORRIDOR_APEX'
+        WHEN 'R4b_LR_PIR_SUPPRESSES_CSI_BLEED' THEN 'OCCUPIED_MOTION'
+        WHEN 'R4_LR_PIR_PRIORITY' THEN 'OCCUPIED_MOTION'
+        WHEN 'R5b_LR_STATIONARY_SUPPRESSES_CSI_BLEED' THEN 'OCCUPIED_STATIONARY'
+        WHEN 'R5_LR_STATIONARY_NEAR' THEN 'OCCUPIED_STATIONARY'
+        WHEN 'R6_BEDROOM_CSI_MOTION' THEN CASE WHEN bed_direct_los THEN 'OCCUPIED_MOTION_LOS' ELSE 'OCCUPIED_MOTION' END
+        WHEN 'R7_BATHROOM_CSI_MOTION' THEN CASE WHEN bath_direct_los THEN 'OCCUPIED_MOTION_LOS' ELSE 'OCCUPIED_MOTION' END
+        WHEN 'R8a_BEDROOM_CSI_STATIONARY_HOLD' THEN 'OCCUPIED_STATIONARY'
+        WHEN 'R8b_BATHROOM_CSI_STATIONARY_HOLD' THEN 'OCCUPIED_STATIONARY'
+        WHEN 'R8c_CSI_STATIC_DRIFT_CANDIDATE' THEN 'CSI_STATIC_DRIFT_CANDIDATE'
+        WHEN 'R9_AMBIENT_OR_ACOUSTIC_ONLY' THEN 'AMBIENT_CANDIDATE'
+        ELSE 'QUIET'
+    END AS fusion_state,
+    CASE decision_rule
+        WHEN 'R0_NO_HEALTHY_SENSORS' THEN 'NO_SENSORS_ONLINE'
+        WHEN 'R1_MULTI_ROOM_LOCAL_CONCURRENT' THEN 'CORROBORATED_MULTIMODAL'
+        WHEN 'R1_LR_VISION_CONFIRMED' THEN CASE WHEN lr_non_vision_count >= 1 THEN 'CORROBORATED_MULTIMODAL' ELSE 'STRONG_SINGLE_MODALITY' END
+        WHEN 'R2_LR_MULTIMODAL' THEN 'CORROBORATED_MULTIMODAL'
+        WHEN 'R3_SHARED_ROUTER_APEX' THEN CASE WHEN (lr_strong_present OR lr_non_vision_count >= 1) THEN 'CORROBORATED_MULTIMODAL' ELSE 'STRONG_SINGLE_MODALITY' END
+        WHEN 'R4b_LR_PIR_SUPPRESSES_CSI_BLEED' THEN 'STRONG_SINGLE_MODALITY'
+        WHEN 'R4_LR_PIR_PRIORITY' THEN 'STRONG_SINGLE_MODALITY'
+        WHEN 'R5b_LR_STATIONARY_SUPPRESSES_CSI_BLEED' THEN 'STRONG_SINGLE_MODALITY'
+        WHEN 'R5_LR_STATIONARY_NEAR' THEN 'STRONG_SINGLE_MODALITY'
+        WHEN 'R6_BEDROOM_CSI_MOTION' THEN CASE WHEN (NOT bed_router OR lr_online) THEN 'STRONG_SINGLE_MODALITY' ELSE 'WEAK_OR_AMBIGUOUS' END
+        WHEN 'R7_BATHROOM_CSI_MOTION' THEN CASE WHEN (NOT bath_router OR lr_online) THEN 'STRONG_SINGLE_MODALITY' ELSE 'WEAK_OR_AMBIGUOUS' END
+        WHEN 'R8a_BEDROOM_CSI_STATIONARY_HOLD' THEN CASE WHEN NOT bed_router THEN 'STRONG_SINGLE_MODALITY' ELSE 'WEAK_OR_AMBIGUOUS' END
+        WHEN 'R8b_BATHROOM_CSI_STATIONARY_HOLD' THEN CASE WHEN NOT bath_router THEN 'STRONG_SINGLE_MODALITY' ELSE 'WEAK_OR_AMBIGUOUS' END
+        WHEN 'R8c_CSI_STATIC_DRIFT_CANDIDATE' THEN 'WEAK_OR_AMBIGUOUS'
+        WHEN 'R9_AMBIENT_OR_ACOUSTIC_ONLY' THEN 'WEAK_OR_AMBIGUOUS'
+        ELSE 'QUIET'
+    END AS evidence_tier,
+    decision_rule,
+    lighting_regime,
+    vision_context_degraded,
+    available_modalities,
+    CASE decision_rule
+        WHEN 'R0_NO_HEALTHY_SENSORS' THEN CAST([] AS VARCHAR[])
+        WHEN 'R1_MULTI_ROOM_LOCAL_CONCURRENT' THEN list_concat(
+            lr_active_modalities,
+            list_filter(
+                [
+                    CASE WHEN bed_local_active THEN bed_csi_tag END,
+                    CASE WHEN bath_local_active THEN bath_csi_tag END
+                ],
+                lambda x: x IS NOT NULL
+            )
+        )
+        WHEN 'R1_LR_VISION_CONFIRMED' THEN lr_active_modalities
+        WHEN 'R2_LR_MULTIMODAL' THEN lr_active_modalities
+        WHEN 'R3_SHARED_ROUTER_APEX' THEN list_concat(
+            lr_active_modalities,
+            [
+                CASE WHEN bed_direct_los THEN 'bedroom:csi_router_direct_los' ELSE 'bedroom:csi_router_motion' END,
+                CASE WHEN bath_direct_los THEN 'bathroom:csi_router_direct_los' ELSE 'bathroom:csi_router_motion' END
+            ]
+        )
+        WHEN 'R4b_LR_PIR_SUPPRESSES_CSI_BLEED' THEN lr_active_modalities
+        WHEN 'R4_LR_PIR_PRIORITY' THEN lr_active_modalities
+        WHEN 'R5b_LR_STATIONARY_SUPPRESSES_CSI_BLEED' THEN lr_active_modalities
+        WHEN 'R5_LR_STATIONARY_NEAR' THEN lr_active_modalities
+        WHEN 'R6_BEDROOM_CSI_MOTION' THEN [bed_csi_tag]
+        WHEN 'R7_BATHROOM_CSI_MOTION' THEN [bath_csi_tag]
+        WHEN 'R8a_BEDROOM_CSI_STATIONARY_HOLD' THEN [bed_csi_tag]
+        WHEN 'R8b_BATHROOM_CSI_STATIONARY_HOLD' THEN [bath_csi_tag]
+        WHEN 'R8c_CSI_STATIC_DRIFT_CANDIDATE' THEN list_filter(
+            [
+                CASE WHEN bed_stationary THEN bed_csi_tag END,
+                CASE WHEN bath_stationary THEN bath_csi_tag END
+            ],
+            lambda x: x IS NOT NULL
+        )
+        WHEN 'R9_AMBIENT_OR_ACOUSTIC_ONLY' THEN list_filter(
+            [
+                CASE WHEN lr_acoustic_real THEN 'livingroom:acoustic' END,
+                CASE WHEN lr_lux_change THEN 'livingroom:lux_change' END
+            ],
+            lambda x: x IS NOT NULL
+        )
+        ELSE CAST([] AS VARCHAR[])
+    END AS supporting_modalities,
+    CASE decision_rule
+        WHEN 'R0_NO_HEALTHY_SENSORS' THEN CAST([] AS VARCHAR[])
+        WHEN 'R1_MULTI_ROOM_LOCAL_CONCURRENT' THEN router_bleed_conflicts
+        WHEN 'R1_LR_VISION_CONFIRMED' THEN router_bleed_conflicts
+        WHEN 'R2_LR_MULTIMODAL' THEN list_concat(router_bleed_conflicts, vision_neg_conflict)
+        WHEN 'R3_SHARED_ROUTER_APEX' THEN vision_neg_conflict
+        WHEN 'R4b_LR_PIR_SUPPRESSES_CSI_BLEED' THEN list_concat(router_bleed_conflicts, vision_neg_conflict)
+        WHEN 'R4_LR_PIR_PRIORITY' THEN vision_neg_conflict
+        WHEN 'R5b_LR_STATIONARY_SUPPRESSES_CSI_BLEED' THEN list_concat(router_bleed_conflicts, vision_neg_conflict)
+        WHEN 'R5_LR_STATIONARY_NEAR' THEN vision_neg_conflict
+        WHEN 'R6_BEDROOM_CSI_MOTION' THEN list_filter(
+            [
+                CASE WHEN bed_router AND NOT lr_online THEN 'livingroom:sensor01_offline_corridor_unverified' END,
+                CASE WHEN bath_bleed AND bath_motion THEN 'bathroom:csi_router_motion_bleed'
+                     WHEN bath_bleed THEN 'bathroom:csi_router_stationary_bleed' END
+            ],
+            lambda x: x IS NOT NULL
+        )
+        WHEN 'R7_BATHROOM_CSI_MOTION' THEN list_filter(
+            [
+                CASE WHEN bath_router AND NOT lr_online THEN 'livingroom:sensor01_offline_corridor_unverified' END,
+                CASE WHEN bed_bleed AND bed_motion THEN 'bedroom:csi_router_motion_bleed'
+                     WHEN bed_bleed THEN 'bedroom:csi_router_stationary_bleed' END
+            ],
+            lambda x: x IS NOT NULL
+        )
+        WHEN 'R8a_BEDROOM_CSI_STATIONARY_HOLD' THEN list_filter(
+            [CASE WHEN bath_stationary THEN 'bathroom:csi_stationary_overlap' END],
+            lambda x: x IS NOT NULL
+        )
+        WHEN 'R8b_BATHROOM_CSI_STATIONARY_HOLD' THEN list_filter(
+            [CASE WHEN bed_stationary THEN 'bedroom:csi_stationary_overlap' END],
+            lambda x: x IS NOT NULL
+        )
+        WHEN 'R8c_CSI_STATIC_DRIFT_CANDIDATE' THEN ['csi:uncorroborated_static_drift']
+        WHEN 'R9_AMBIENT_OR_ACOUSTIC_ONLY' THEN vision_neg_conflict
+        ELSE CAST([] AS VARCHAR[])
+    END AS conflicting_modalities,
+    CASE decision_rule
+        WHEN 'R1_MULTI_ROOM_LOCAL_CONCURRENT' THEN len(router_bleed_conflicts) > 0
+        WHEN 'R1_LR_VISION_CONFIRMED' THEN len(router_bleed_conflicts) > 0
+        WHEN 'R2_LR_MULTIMODAL' THEN len(router_bleed_conflicts) > 0
+        WHEN 'R3_SHARED_ROUTER_APEX' THEN TRUE
+        WHEN 'R4b_LR_PIR_SUPPRESSES_CSI_BLEED' THEN TRUE
+        WHEN 'R5b_LR_STATIONARY_SUPPRESSES_CSI_BLEED' THEN TRUE
+        WHEN 'R6_BEDROOM_CSI_MOTION' THEN bath_bleed
+        WHEN 'R7_BATHROOM_CSI_MOTION' THEN bed_bleed
+        ELSE FALSE
+    END AS corridor_bleed_suppressed,
+    (decision_rule = 'R3_SHARED_ROUTER_APEX') AS shared_router_apex,
+
+    -- Normalized causal input snapshot (enables 100% auditability & SQL-vs-Python parity testing)
+    lr_online,
+    cam_online,
+    bed_online,
+    bath_online,
+    lr_pir,
+    lr_ultrasonic_near,
+    lr_acoustic_real,
+    lr_lux_change,
+    lr_light_lux,
+    lr_csi_active,
+    cam_person_confirmed,
+    cam_checked_no_person,
+    cam_person_count,
+    bed_topology,
+    bed_motion,
+    bed_motion_recent_1s,
+    bed_direct_los,
+    bed_stationary,
+    bed_clean_entry_30s,
+    bath_topology,
+    bath_motion,
+    bath_motion_recent_1s,
+    bath_direct_los,
+    bath_stationary,
+    bath_clean_entry_30s
+FROM decided
+ORDER BY bucket_ts;
+
+-- ============================================================================
+-- GOLD 10: Stitched Whole-Home Fused Room Episodes (10 s Same-Room Grace)
+-- ============================================================================
+CREATE OR REPLACE TABLE gold.fused_room_episodes AS
+WITH active_rows AS (
+    SELECT
+        bucket_ts,
+        dominant_room,
+        fusion_state,
+        evidence_tier,
+        decision_rule,
+        lighting_regime,
+        cam_person_confirmed,
+        corridor_bleed_suppressed,
+        supporting_modalities,
+        conflicting_modalities
+    FROM gold.fused_home_timeline
+    WHERE dominant_room NOT IN ('none', 'unknown')
+),
+boundaries AS (
+    SELECT
+        *,
+        CASE
+            WHEN LAG(bucket_ts) OVER (ORDER BY bucket_ts) IS NULL THEN 1
+            WHEN dominant_room IS DISTINCT FROM LAG(dominant_room) OVER (ORDER BY bucket_ts) THEN 1
+            WHEN EXTRACT(EPOCH FROM (bucket_ts - LAG(bucket_ts) OVER (ORDER BY bucket_ts))) > 10.0 THEN 1
+            ELSE 0
+        END AS is_new_episode
+    FROM active_rows
+),
+numbered AS (
+    SELECT
+        *,
+        SUM(is_new_episode) OVER (ORDER BY bucket_ts) AS episode_id
+    FROM boundaries
+),
+agg AS (
+    SELECT
+        episode_id,
+        ANY_VALUE(dominant_room) AS dominant_room,
+        MIN(bucket_ts) AS episode_start,
+        MAX(bucket_ts) AS episode_end,
+        ROUND(GREATEST(1.0, EXTRACT(EPOCH FROM (MAX(bucket_ts) - MIN(bucket_ts))) + 1.0), 1) AS duration_s,
+        COUNT(*) AS active_seconds,
+        MODE(fusion_state) AS dominant_state,
+        CASE
+            WHEN BOOL_OR(evidence_tier = 'CORROBORATED_MULTIMODAL') THEN 'CORROBORATED_MULTIMODAL'
+            WHEN BOOL_OR(evidence_tier = 'STRONG_SINGLE_MODALITY') THEN 'STRONG_SINGLE_MODALITY'
+            ELSE 'WEAK_OR_AMBIGUOUS'
+        END AS peak_evidence_tier,
+        MODE(lighting_regime) AS lighting_regime,
+        COUNT(*) FILTER (WHERE cam_person_confirmed) AS vision_confirmed_seconds,
+        COUNT(*) FILTER (WHERE corridor_bleed_suppressed) AS corridor_bleed_suppressed_seconds,
+        list_sort(list_distinct(list(decision_rule))) AS rules_fired,
+        list_sort(list_distinct(flatten(list(supporting_modalities)))) AS supporting_modalities_union,
+        list_sort(list_distinct(flatten(list(conflicting_modalities)))) AS conflicting_modalities_union
+    FROM numbered
+    GROUP BY episode_id
+)
+SELECT
+    episode_id,
+    dominant_room,
+    LAG(dominant_room) OVER (ORDER BY episode_id) AS prev_room,
+    ROUND(
+        EXTRACT(EPOCH FROM (episode_start - LAG(episode_end) OVER (ORDER BY episode_id))),
+        1
+    ) AS transition_gap_s,
+    episode_start,
+    episode_end,
+    duration_s,
+    active_seconds,
+    dominant_state,
+    peak_evidence_tier,
+    lighting_regime,
+    vision_confirmed_seconds,
+    corridor_bleed_suppressed_seconds,
+    rules_fired,
+    supporting_modalities_union,
+    conflicting_modalities_union
+FROM agg
+ORDER BY episode_id;
+
+-- ============================================================================
+-- GOLD 11: Phase 6 Single-Modality vs. Fused Rule-Based Ablation Summary
+-- Honest operational comparison across slices (zero fabricated accuracy scores;
+-- bridges directly to labeled walk-tests & Phase 7 ML evaluation).
+-- ============================================================================
+CREATE OR REPLACE TABLE gold.fusion_ablation_summary AS
+WITH base AS (
+    SELECT
+        bucket_ts,
+        lr_online,
+        cam_online,
+        bed_online,
+        bath_online,
+        lighting_regime,
+        lr_pir,
+        lr_ultrasonic_near,
+        lr_acoustic_real,
+        lr_lux_change,
+        lr_csi_active,
+        cam_person_confirmed,
+        (bed_motion OR bed_stationary) AS bed_csi_active,
+        (bath_motion OR bath_stationary) AS bath_csi_active,
+        (lr_pir OR lr_ultrasonic_near OR lr_acoustic_real OR lr_csi_active OR cam_person_confirmed) AS lr_any_active,
+        dominant_room,
+        fusion_state,
+        evidence_tier,
+        decision_rule,
+        corridor_bleed_suppressed,
+        shared_router_apex
+    FROM gold.fused_home_timeline
+),
+slices AS (
+    SELECT 'all_observed_seconds' AS eval_slice, * FROM base
+    UNION ALL
+    SELECT 'three_board_overlap', * FROM base WHERE lr_online AND bed_online AND bath_online
+    UNION ALL
+    SELECT 'two_board_s01_csi02', * FROM base WHERE lr_online AND bath_online AND NOT bed_online
+    UNION ALL
+    SELECT 'dark_or_dim_lighting', * FROM base WHERE lighting_regime IN ('PITCH_DARK', 'DIM')
+    UNION ALL
+    SELECT 'vision_online_sessions', * FROM base WHERE cam_online
+),
+per_strategy AS (
+    -- 1. PIR only
+    SELECT
+        eval_slice,
+        1 AS strategy_order,
+        'pir_only' AS strategy,
+        COUNT(*) AS evaluated_seconds,
+        COUNT(*) FILTER (WHERE lr_online) AS sensor_online_seconds,
+        COUNT(*) FILTER (WHERE lr_pir) AS active_seconds,
+        0 AS multi_room_conflict_seconds,
+        0 AS stationary_recovered_seconds,
+        COUNT(*) FILTER (WHERE lr_pir AND lighting_regime IN ('PITCH_DARK', 'DIM')) AS dark_dim_active_seconds,
+        0 AS corridor_bleed_suppressed_seconds,
+        0 AS ambiguous_drift_quarantined_seconds,
+        0 AS corroborated_multimodal_seconds
+    FROM slices
+    GROUP BY eval_slice
+
+    UNION ALL
+
+    -- 2. Ultrasonic only
+    SELECT
+        eval_slice,
+        2,
+        'ultrasonic_only',
+        COUNT(*),
+        COUNT(*) FILTER (WHERE lr_online),
+        COUNT(*) FILTER (WHERE lr_ultrasonic_near),
+        0,
+        COUNT(*) FILTER (WHERE lr_ultrasonic_near AND NOT lr_pir),
+        COUNT(*) FILTER (WHERE lr_ultrasonic_near AND lighting_regime IN ('PITCH_DARK', 'DIM')),
+        0,
+        0,
+        0
+    FROM slices
+    GROUP BY eval_slice
+
+    UNION ALL
+
+    -- 3. Acoustic only
+    SELECT
+        eval_slice,
+        3,
+        'acoustic_only',
+        COUNT(*),
+        COUNT(*) FILTER (WHERE lr_online),
+        COUNT(*) FILTER (WHERE lr_acoustic_real),
+        0,
+        COUNT(*) FILTER (WHERE lr_acoustic_real AND NOT lr_pir),
+        COUNT(*) FILTER (WHERE lr_acoustic_real AND lighting_regime IN ('PITCH_DARK', 'DIM')),
+        0,
+        0,
+        0
+    FROM slices
+    GROUP BY eval_slice
+
+    UNION ALL
+
+    -- 4. Vision (cam01 YOLO) only
+    SELECT
+        eval_slice,
+        4,
+        'vision_only',
+        COUNT(*),
+        COUNT(*) FILTER (WHERE cam_online),
+        COUNT(*) FILTER (WHERE cam_person_confirmed),
+        0,
+        COUNT(*) FILTER (WHERE cam_person_confirmed AND NOT lr_pir),
+        COUNT(*) FILTER (WHERE cam_person_confirmed AND lighting_regime IN ('PITCH_DARK', 'DIM')),
+        0,
+        0,
+        0
+    FROM slices
+    GROUP BY eval_slice
+
+    UNION ALL
+
+    -- 5. Wi-Fi CSI only (unfused across bedroom + bathroom)
+    SELECT
+        eval_slice,
+        5,
+        'csi_only_unfused',
+        COUNT(*),
+        COUNT(*) FILTER (WHERE bed_online OR bath_online),
+        COUNT(*) FILTER (WHERE bed_csi_active OR bath_csi_active),
+        COUNT(*) FILTER (WHERE bed_csi_active AND bath_csi_active),
+        COUNT(*) FILTER (WHERE (bed_csi_active OR bath_csi_active) AND NOT lr_pir),
+        COUNT(*) FILTER (WHERE (bed_csi_active OR bath_csi_active) AND lighting_regime IN ('PITCH_DARK', 'DIM')),
+        0,
+        0,
+        0
+    FROM slices
+    GROUP BY eval_slice
+
+    UNION ALL
+
+    -- 6. Naive unfused OR across all rooms (zero cross-room disambiguation)
+    SELECT
+        eval_slice,
+        6,
+        'naive_unfused_all',
+        COUNT(*),
+        COUNT(*) FILTER (WHERE lr_online OR cam_online OR bed_online OR bath_online),
+        COUNT(*) FILTER (WHERE lr_any_active OR bed_csi_active OR bath_csi_active),
+        COUNT(*) FILTER (
+            WHERE (CAST(lr_any_active AS INTEGER) + CAST(bed_csi_active AS INTEGER) + CAST(bath_csi_active AS INTEGER)) >= 2
+        ),
+        COUNT(*) FILTER (WHERE (lr_any_active OR bed_csi_active OR bath_csi_active) AND NOT lr_pir),
+        COUNT(*) FILTER (WHERE (lr_any_active OR bed_csi_active OR bath_csi_active) AND lighting_regime IN ('PITCH_DARK', 'DIM')),
+        0,
+        0,
+        0
+    FROM slices
+    GROUP BY eval_slice
+
+    UNION ALL
+
+    -- 7. Phase 6 Transparent Rule-Based Multimodal Fusion Baseline
+    SELECT
+        eval_slice,
+        7,
+        'fused_rule_baseline',
+        COUNT(*),
+        COUNT(*) FILTER (WHERE lr_online OR cam_online OR bed_online OR bath_online),
+        COUNT(*) FILTER (
+            WHERE dominant_room NOT IN ('none', 'unknown', 'ambiguous')
+              AND fusion_state != 'AMBIENT_CANDIDATE'
+        ),
+        COUNT(*) FILTER (WHERE dominant_room = 'multi_room'),
+        COUNT(*) FILTER (
+            WHERE dominant_room NOT IN ('none', 'unknown', 'ambiguous')
+              AND fusion_state != 'AMBIENT_CANDIDATE'
+              AND NOT lr_pir
+        ),
+        COUNT(*) FILTER (
+            WHERE dominant_room NOT IN ('none', 'unknown', 'ambiguous')
+              AND fusion_state != 'AMBIENT_CANDIDATE'
+              AND lighting_regime IN ('PITCH_DARK', 'DIM')
+        ),
+        COUNT(*) FILTER (WHERE corridor_bleed_suppressed OR shared_router_apex),
+        COUNT(*) FILTER (WHERE decision_rule = 'R8c_CSI_STATIC_DRIFT_CANDIDATE'),
+        COUNT(*) FILTER (WHERE evidence_tier = 'CORROBORATED_MULTIMODAL')
+    FROM slices
+    GROUP BY eval_slice
+)
+SELECT
+    eval_slice,
+    strategy,
+    evaluated_seconds,
+    sensor_online_seconds,
+    active_seconds,
+    ROUND(100.0 * active_seconds / NULLIF(evaluated_seconds, 0), 2) AS active_rate_pct,
+    multi_room_conflict_seconds,
+    ROUND(100.0 * multi_room_conflict_seconds / NULLIF(active_seconds, 0), 2) AS conflict_share_of_active_pct,
+    stationary_recovered_seconds,
+    dark_dim_active_seconds,
+    corridor_bleed_suppressed_seconds,
+    ambiguous_drift_quarantined_seconds,
+    corroborated_multimodal_seconds
+FROM per_strategy
+WHERE evaluated_seconds > 0
+ORDER BY
+    CASE eval_slice
+        WHEN 'all_observed_seconds' THEN 1
+        WHEN 'three_board_overlap' THEN 2
+        WHEN 'two_board_s01_csi02' THEN 3
+        WHEN 'dark_or_dim_lighting' THEN 4
+        WHEN 'vision_online_sessions' THEN 5
+        ELSE 9
+    END,
+    strategy_order;
+
+-- ============================================================================
+-- GOLD 12: Phase 6 Step 4 — Honest Ground-Truth Evaluation Summary
+-- Joins bronze.ground_truth_labels onto gold.fused_home_timeline (1 s buckets)
+-- to measure true TP/FP/FN/TN, Precision, Recall, F1, False-Alarm Rate, and
+-- Room Attribution Accuracy across single-modality baselines vs. fused rules.
+-- Zero rows when no walk-test labels exist; NULL when a denominator is 0.
+-- ============================================================================
+CREATE OR REPLACE TABLE gold.fusion_eval_summary AS
+WITH joined AS (
+    SELECT
+        f.bucket_ts,
+        gt.label_id,
+        gt.session_id,
+        gt.scenario_code,
+        gt.expected_room,
+        gt.expected_occupied,
+        gt.expected_motion,
+        gt.lighting_condition,
+        gt.link_topology,
+        f.lr_online,
+        f.cam_online,
+        f.bed_online,
+        f.bath_online,
+        f.lr_pir,
+        f.lr_ultrasonic_near,
+        f.lr_acoustic_real,
+        f.lr_csi_active,
+        f.cam_person_confirmed,
+        (f.bed_motion OR f.bed_stationary) AS bed_csi_active,
+        (f.bath_motion OR f.bath_stationary) AS bath_csi_active,
+        (f.lr_pir OR f.lr_ultrasonic_near OR f.lr_acoustic_real OR f.lr_csi_active OR f.cam_person_confirmed) AS lr_any_active,
+        f.dominant_room,
+        f.fusion_state,
+        f.decision_rule
+    FROM gold.fused_home_timeline f
+    JOIN bronze.ground_truth_labels gt
+      ON f.bucket_ts >= gt.start_ts
+     AND f.bucket_ts <= gt.end_ts
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY f.bucket_ts ORDER BY gt.labeled_at DESC, gt.label_id DESC) = 1
+),
+eval_slices AS (
+    SELECT 'all_labeled_sessions' AS eval_slice, * FROM joined
+    UNION ALL
+    SELECT 'topology:' || link_topology AS eval_slice, * FROM joined
+),
+preds AS (
+    SELECT eval_slice, 1 AS strategy_order, 'pir_only' AS strategy,
+        expected_occupied, expected_room,
+        lr_pir AS pred_occupied,
+        CASE WHEN lr_pir THEN 'livingroom' ELSE 'none' END AS pred_room,
+        FALSE AS is_conflict
+    FROM eval_slices
+    UNION ALL
+    SELECT eval_slice, 2, 'ultrasonic_only',
+        expected_occupied, expected_room,
+        lr_ultrasonic_near,
+        CASE WHEN lr_ultrasonic_near THEN 'livingroom' ELSE 'none' END,
+        FALSE
+    FROM eval_slices
+    UNION ALL
+    SELECT eval_slice, 3, 'acoustic_only',
+        expected_occupied, expected_room,
+        lr_acoustic_real,
+        CASE WHEN lr_acoustic_real THEN 'livingroom' ELSE 'none' END,
+        FALSE
+    FROM eval_slices
+    UNION ALL
+    SELECT eval_slice, 4, 'vision_only',
+        expected_occupied, expected_room,
+        cam_person_confirmed,
+        CASE WHEN cam_person_confirmed THEN 'livingroom' ELSE 'none' END,
+        FALSE
+    FROM eval_slices
+    UNION ALL
+    SELECT eval_slice, 5, 'csi_only_unfused',
+        expected_occupied, expected_room,
+        (bed_csi_active OR bath_csi_active),
+        CASE
+            WHEN bed_csi_active AND bath_csi_active THEN 'multi_room'
+            WHEN bed_csi_active THEN 'bedroom'
+            WHEN bath_csi_active THEN 'bathroom'
+            ELSE 'none'
+        END,
+        (bed_csi_active AND bath_csi_active)
+    FROM eval_slices
+    UNION ALL
+    SELECT eval_slice, 6, 'naive_unfused_all',
+        expected_occupied, expected_room,
+        (lr_any_active OR bed_csi_active OR bath_csi_active),
+        CASE
+            WHEN (CAST(lr_any_active AS INTEGER) + CAST(bed_csi_active AS INTEGER) + CAST(bath_csi_active AS INTEGER)) >= 2
+                THEN 'multi_room'
+            WHEN lr_any_active THEN 'livingroom'
+            WHEN bed_csi_active THEN 'bedroom'
+            WHEN bath_csi_active THEN 'bathroom'
+            ELSE 'none'
+        END,
+        ((CAST(lr_any_active AS INTEGER) + CAST(bed_csi_active AS INTEGER) + CAST(bath_csi_active AS INTEGER)) >= 2)
+    FROM eval_slices
+    UNION ALL
+    SELECT eval_slice, 7, 'fused_rule_baseline',
+        expected_occupied, expected_room,
+        (dominant_room NOT IN ('none', 'unknown', 'ambiguous') AND fusion_state != 'AMBIENT_CANDIDATE'),
+        CASE
+            WHEN dominant_room NOT IN ('none', 'unknown', 'ambiguous') AND fusion_state != 'AMBIENT_CANDIDATE'
+                THEN dominant_room
+            ELSE 'none'
+        END,
+        (dominant_room = 'multi_room')
+    FROM eval_slices
+),
+agg AS (
+    SELECT
+        eval_slice,
+        strategy_order,
+        strategy,
+        COUNT(*) AS labeled_seconds,
+        COUNT(*) FILTER (WHERE expected_occupied) AS occupied_gt_seconds,
+        COUNT(*) FILTER (WHERE NOT expected_occupied) AS empty_gt_seconds,
+        COUNT(*) FILTER (WHERE expected_occupied AND pred_occupied) AS tp,
+        COUNT(*) FILTER (WHERE NOT expected_occupied AND pred_occupied) AS fp,
+        COUNT(*) FILTER (WHERE expected_occupied AND NOT pred_occupied) AS fn,
+        COUNT(*) FILTER (WHERE NOT expected_occupied AND NOT pred_occupied) AS tn,
+        COUNT(*) FILTER (
+            WHERE expected_occupied AND (
+                (expected_room = 'bedroom_or_bathroom' AND pred_room IN ('bedroom', 'bathroom'))
+                OR (expected_room != 'bedroom_or_bathroom' AND pred_room = expected_room)
+            )
+        ) AS room_correct_seconds,
+        COUNT(*) FILTER (WHERE is_conflict) AS multi_room_conflict_seconds
+    FROM preds
+    GROUP BY eval_slice, strategy_order, strategy
+)
+SELECT
+    eval_slice,
+    strategy,
+    labeled_seconds,
+    occupied_gt_seconds,
+    empty_gt_seconds,
+    tp,
+    fp,
+    fn,
+    tn,
+    ROUND(100.0 * tp / NULLIF(tp + fp, 0), 1) AS precision_pct,
+    ROUND(100.0 * tp / NULLIF(tp + fn, 0), 1) AS recall_pct,
+    ROUND(100.0 * (2.0 * tp) / NULLIF(2 * tp + fp + fn, 0), 1) AS f1_pct,
+    ROUND(100.0 * fp / NULLIF(fp + tn, 0), 1) AS false_alarm_rate_pct,
+    room_correct_seconds,
+    ROUND(100.0 * room_correct_seconds / NULLIF(occupied_gt_seconds, 0), 1) AS room_accuracy_pct,
+    multi_room_conflict_seconds
+FROM agg
+WHERE labeled_seconds > 0
+ORDER BY
+    CASE WHEN eval_slice = 'all_labeled_sessions' THEN 0 ELSE 1 END,
+    eval_slice,
+    strategy_order;
+
+-- ============================================================================
+-- GOLD 13: Phase 6 Step 4 — Per-Scenario Modality Complementarity Breakdown
+-- Reveals exactly which scenario each modality wins or misses (e.g. stationary,
+-- dark room, empty quiet, Bedroom/Bathroom corridor).
+-- ============================================================================
+CREATE OR REPLACE TABLE gold.fusion_eval_by_scenario AS
+WITH joined AS (
+    SELECT
+        f.bucket_ts,
+        gt.scenario_code,
+        gt.expected_room,
+        gt.expected_occupied,
+        gt.expected_motion,
+        gt.lighting_condition,
+        f.lr_pir,
+        f.lr_ultrasonic_near,
+        f.lr_acoustic_real,
+        f.lr_csi_active,
+        f.cam_person_confirmed,
+        (f.bed_motion OR f.bed_stationary) AS bed_csi_active,
+        (f.bath_motion OR f.bath_stationary) AS bath_csi_active,
+        (f.lr_pir OR f.lr_ultrasonic_near OR f.lr_acoustic_real OR f.lr_csi_active OR f.cam_person_confirmed) AS lr_any_active,
+        f.dominant_room,
+        f.fusion_state
+    FROM gold.fused_home_timeline f
+    JOIN bronze.ground_truth_labels gt
+      ON f.bucket_ts >= gt.start_ts
+     AND f.bucket_ts <= gt.end_ts
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY f.bucket_ts ORDER BY gt.labeled_at DESC, gt.label_id DESC) = 1
+),
+preds AS (
+    SELECT scenario_code, expected_room, expected_occupied, 1 AS strategy_order, 'pir_only' AS strategy,
+        lr_pir AS pred_occupied,
+        CASE WHEN lr_pir THEN 'livingroom' ELSE 'none' END AS pred_room
+    FROM joined
+    UNION ALL
+    SELECT scenario_code, expected_room, expected_occupied, 2, 'ultrasonic_only',
+        lr_ultrasonic_near,
+        CASE WHEN lr_ultrasonic_near THEN 'livingroom' ELSE 'none' END
+    FROM joined
+    UNION ALL
+    SELECT scenario_code, expected_room, expected_occupied, 3, 'acoustic_only',
+        lr_acoustic_real,
+        CASE WHEN lr_acoustic_real THEN 'livingroom' ELSE 'none' END
+    FROM joined
+    UNION ALL
+    SELECT scenario_code, expected_room, expected_occupied, 4, 'vision_only',
+        cam_person_confirmed,
+        CASE WHEN cam_person_confirmed THEN 'livingroom' ELSE 'none' END
+    FROM joined
+    UNION ALL
+    SELECT scenario_code, expected_room, expected_occupied, 5, 'csi_only_unfused',
+        (bed_csi_active OR bath_csi_active),
+        CASE
+            WHEN bed_csi_active AND bath_csi_active THEN 'multi_room'
+            WHEN bed_csi_active THEN 'bedroom'
+            WHEN bath_csi_active THEN 'bathroom'
+            ELSE 'none'
+        END
+    FROM joined
+    UNION ALL
+    SELECT scenario_code, expected_room, expected_occupied, 6, 'naive_unfused_all',
+        (lr_any_active OR bed_csi_active OR bath_csi_active),
+        CASE
+            WHEN (CAST(lr_any_active AS INTEGER) + CAST(bed_csi_active AS INTEGER) + CAST(bath_csi_active AS INTEGER)) >= 2
+                THEN 'multi_room'
+            WHEN lr_any_active THEN 'livingroom'
+            WHEN bed_csi_active THEN 'bedroom'
+            WHEN bath_csi_active THEN 'bathroom'
+            ELSE 'none'
+        END
+    FROM joined
+    UNION ALL
+    SELECT scenario_code, expected_room, expected_occupied, 7, 'fused_rule_baseline',
+        (dominant_room NOT IN ('none', 'unknown', 'ambiguous') AND fusion_state != 'AMBIENT_CANDIDATE'),
+        CASE
+            WHEN dominant_room NOT IN ('none', 'unknown', 'ambiguous') AND fusion_state != 'AMBIENT_CANDIDATE'
+                THEN dominant_room
+            ELSE 'none'
+        END
+    FROM joined
+)
+SELECT
+    scenario_code,
+    expected_room,
+    expected_occupied,
+    strategy,
+    COUNT(*) AS labeled_seconds,
+    COUNT(*) FILTER (WHERE pred_occupied) AS detected_occupied_seconds,
+    ROUND(100.0 * COUNT(*) FILTER (WHERE pred_occupied) / NULLIF(COUNT(*), 0), 1) AS active_rate_pct,
+    ROUND(
+        100.0 * COUNT(*) FILTER (
+            WHERE (NOT expected_occupied AND NOT pred_occupied)
+               OR (expected_occupied AND (
+                    (expected_room = 'bedroom_or_bathroom' AND pred_room IN ('bedroom', 'bathroom'))
+                    OR (expected_room != 'bedroom_or_bathroom' AND pred_room = expected_room)
+               ))
+        ) / NULLIF(COUNT(*), 0),
+        1
+    ) AS scenario_correct_pct
+FROM preds
+GROUP BY scenario_code, expected_room, expected_occupied, strategy_order, strategy
+ORDER BY scenario_code, strategy_order;

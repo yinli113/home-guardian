@@ -66,6 +66,7 @@ def rebuild_medallion(db_path: pathlib.Path = DEFAULT_DB_PATH) -> dict[str, int]
         con.execute(transform_sql)
         tables = [
             "bronze.mqtt_raw",
+            "bronze.ground_truth_labels",
             "silver.malformed_raw",
             "silver.device_status",
             "silver.sensor_readings",
@@ -79,6 +80,11 @@ def rebuild_medallion(db_path: pathlib.Path = DEFAULT_DB_PATH) -> dict[str, int]
             "gold.vision_trigger_accuracy",
             "gold.csi_activity_1m",
             "gold.room_presence_1m",
+            "gold.fused_home_timeline",
+            "gold.fused_room_episodes",
+            "gold.fusion_ablation_summary",
+            "gold.fusion_eval_summary",
+            "gold.fusion_eval_by_scenario",
         ]
         counts: dict[str, int] = {}
         for tbl in tables:
@@ -129,9 +135,18 @@ def fetch_quality_snapshot(db_path: pathlib.Path = DEFAULT_DB_PATH) -> dict[str,
             ORDER BY n DESC
             """
         ).fetchall()
+        fusion_rules = con.execute(
+            """
+            SELECT decision_rule, COUNT(*) AS n
+            FROM gold.fused_home_timeline
+            GROUP BY decision_rule
+            ORDER BY n DESC
+            """
+        ).fetchall()
         return {
             "distance_filter_tags": dict(dist_tags),
             "csi_geometry_tags": dict(csi_tags),
+            "fusion_rules": dict(fusion_rules),
             "session_classes": [(r[0], int(r[1]), float(r[2] or 0.0)) for r in sessions],
             "false_alarm_totals": {
                 "total_raw_events": int(false_alarms[0]),
@@ -183,6 +198,11 @@ def main() -> None:
     print("\nGold false-alarm audit:")
     for k, v in fa.items():
         print(f"  {k:<36} {v:>8}")
+
+    if snap.get("fusion_rules"):
+        print("\nGold Phase 6 fusion decision rules (1 s timeline):")
+        for rule, cnt in snap["fusion_rules"].items():
+            print(f"  {rule:<42} {cnt:>8}")
 
 
 if __name__ == "__main__":

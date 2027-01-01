@@ -152,6 +152,70 @@ class TestRealtimeRoomMap(unittest.TestCase):
         self.assertEqual(snap_apex["tracker"]["disambiguation"], "shared_router_apex")
         self.assertIn("Shared Router Apex", snap_apex["tracker"]["zone"])
 
+    def test_peer_local_tx_rx_roles_and_concurrent_multi_room(self) -> None:
+        tracker = RealtimeRoomTracker()
+        tracker.handle_mqtt(
+            "home/bathroom/csi02/status",
+            {
+                "device_id": "csi02",
+                "location": "bathroom",
+                "status": "online",
+                "role": "wifi_csi_peer_tx",
+                "link_topology": "peer_local",
+                "tx_hz": 25.0,
+                "ip": "192.168.0.250",
+            },
+        )
+        tracker.handle_mqtt(
+            "home/bedroom/csi01/status",
+            {
+                "device_id": "csi01",
+                "location": "bedroom",
+                "status": "online",
+                "role": "wifi_csi_peer_rx",
+                "link_topology": "peer_local",
+                "ip": "192.168.0.85",
+            },
+        )
+        for _ in range(15):
+            tracker.handle_mqtt(
+                "home/bedroom/csi01/csi",
+                {
+                    "csi_frames": 6,
+                    "baseline_ready": True,
+                    "link_topology": "peer_local",
+                    "instant_delta": 0.040,
+                    "static_delta": 0.030,
+                    "rssi_dbm": -58.0,
+                    "rssi_span": 1,
+                },
+            )
+        snap_quiet = tracker.snapshot()
+        self.assertEqual(snap_quiet["csi"]["bathroom/csi02"]["geometry_tag"], "PEER_TX_ACTIVE")
+        self.assertEqual(snap_quiet["csi"]["bedroom/csi01"]["link_topology"], "peer_local")
+
+        # Concurrent Living Room PIR + peer_local Bedroom/Bathroom motion triggers R1_MULTI_ROOM_LOCAL_CONCURRENT
+        tracker.handle_mqtt(
+            "home/livingroom/sensor01/telemetry",
+            {"pir": True, "distance_cm": 90.0, "light_lux": 120.0, "sound_level_raw": 10, "rssi_dbm": -41},
+        )
+        for _ in range(3):
+            tracker.handle_mqtt(
+                "home/bedroom/csi01/csi",
+                {
+                    "csi_frames": 6,
+                    "baseline_ready": True,
+                    "link_topology": "peer_local",
+                    "instant_delta": 0.28,
+                    "static_delta": 0.16,
+                    "rssi_dbm": -63.0,
+                    "rssi_span": 4,
+                },
+            )
+        snap_multi = tracker.snapshot()
+        self.assertEqual(snap_multi["tracker"]["fusion"]["decision_rule"], "R1_MULTI_ROOM_LOCAL_CONCURRENT")
+        self.assertIn("MULTI-ROOM", snap_multi["tracker"]["zone"])
+
 
 if __name__ == "__main__":
     unittest.main()

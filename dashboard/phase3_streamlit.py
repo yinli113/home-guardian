@@ -52,6 +52,20 @@ def query_df(db_path: pathlib.Path, sql: str, params: list | None = None) -> pd.
         con.close()
 
 
+def table_exists(db_path: pathlib.Path, schema_name: str, table_name: str) -> bool:
+    """Return True if schema_name.table_name exists in DuckDB (graceful pre-rebuild guard)."""
+    df = query_df(
+        db_path,
+        """
+        SELECT COUNT(*) AS n
+        FROM information_schema.tables
+        WHERE table_schema = ? AND table_name = ?
+        """,
+        [schema_name, table_name],
+    )
+    return bool(not df.empty and int(df["n"].iloc[0]) > 0)
+
+
 def _fresnel_ellipse_xy(
     x0: float, y0: float, x1: float, y1: float, minor_radius: float, steps: int = 48
 ) -> tuple[list[float], list[float]]:
@@ -77,14 +91,14 @@ def _build_fresnel_room_map(
     latest_status_df: pd.DataFrame,
     latest_living_state: str,
 ) -> go.Figure:
-    """Render an interactive 2D Multi-Room Fresnel Link Map (honest 1x1 Wi-Fi CSI geometry)."""
+    """Render an interactive full-width 2D Multi-Room Fresnel Link Map (honest 1x1 Wi-Fi CSI geometry)."""
     fig = go.Figure()
 
-    # Room polygons (normalized schematic floorplan: 0..10 x 0..7)
+    # Wide schematic floorplan coordinates (0..14 x 0..7.6) matching wide Streamlit canvas
     rooms = {
-        "livingroom": dict(x0=2.2, y0=4.0, x1=7.8, y1=6.7, label="LIVING ROOM (Router + sensor01 + cam01)"),
-        "bedroom": dict(x0=0.3, y0=0.4, x1=4.8, y1=3.7, label="BEDROOM (csi01 · YD-ESP32-S3)"),
-        "bathroom": dict(x0=5.2, y0=0.4, x1=9.7, y1=3.7, label="BATHROOM (csi02 · Feather V2)"),
+        "livingroom": dict(x0=2.4, y0=4.35, x1=11.6, y1=7.25, label="LIVING ROOM (Router + sensor01 + cam01)"),
+        "bedroom": dict(x0=0.4, y0=0.35, x1=6.7, y1=3.90, label="BEDROOM (csi01 · YD-ESP32-S3)"),
+        "bathroom": dict(x0=7.3, y0=0.35, x1=13.6, y1=3.90, label="BATHROOM (csi02 · Feather V2)"),
     }
 
     # Build lookup of latest CSI reading per location/device
@@ -103,12 +117,12 @@ def _build_fresnel_room_map(
                 status_by_dev[dev] = str(row.get("status", "unknown")).upper()
 
     geom_styles = {
-        "DIRECT_LOS_CROSSING": ("#ef4444", "rgba(239, 68, 68, 0.28)", 0.58, "DIRECT LOS CROSSING"),
-        "OFF_AXIS_MULTIPATH": ("#f59e0b", "rgba(245, 158, 11, 0.24)", 0.80, "OFF-AXIS MULTIPATH"),
-        "STATIONARY_PRESENCE": ("#06b6d4", "rgba(6, 182, 212, 0.22)", 0.65, "STATIONARY PRESENCE"),
-        "QUIET": ("#10b981", "rgba(16, 185, 129, 0.12)", 0.42, "QUIET"),
-        "WARMUP": ("#a855f7", "rgba(168, 85, 247, 0.15)", 0.45, "WARMUP"),
-        "NO_CSI_FRAMES": ("#94a3b8", "rgba(148, 163, 184, 0.10)", 0.35, "NO RF FRAMES"),
+        "DIRECT_LOS_CROSSING": ("#ef4444", "rgba(239, 68, 68, 0.25)", 0.68, "DIRECT LOS CROSSING"),
+        "OFF_AXIS_MULTIPATH": ("#f59e0b", "rgba(245, 158, 11, 0.22)", 0.92, "OFF-AXIS MULTIPATH"),
+        "STATIONARY_PRESENCE": ("#06b6d4", "rgba(6, 182, 212, 0.20)", 0.78, "STATIONARY PRESENCE"),
+        "QUIET": ("#10b981", "rgba(16, 185, 129, 0.12)", 0.48, "QUIET"),
+        "WARMUP": ("#a855f7", "rgba(168, 85, 247, 0.15)", 0.50, "WARMUP"),
+        "NO_CSI_FRAMES": ("#94a3b8", "rgba(148, 163, 184, 0.10)", 0.40, "NO RF FRAMES"),
     }
 
     # Draw room boxes
@@ -116,7 +130,7 @@ def _build_fresnel_room_map(
         if loc == "livingroom":
             is_active = latest_living_state not in ("QUIET", "UNKNOWN")
             border = "#f97316" if is_active else "#475569"
-            fill = "rgba(249, 115, 22, 0.12)" if is_active else "rgba(148, 163, 184, 0.06)"
+            fill = "rgba(249, 115, 22, 0.10)" if is_active else "rgba(148, 163, 184, 0.06)"
         else:
             rec = csi_by_loc.get(loc)
             tag = str(rec.get("csi_geometry_tag", "NO_CSI_FRAMES")) if rec else "NO_CSI_FRAMES"
@@ -129,25 +143,25 @@ def _build_fresnel_room_map(
             y0=box["y0"],
             x1=box["x1"],
             y1=box["y1"],
-            line=dict(color=border, width=2.2),
+            line=dict(color=border, width=2.4),
             fillcolor=fill,
             layer="below",
         )
         fig.add_annotation(
             x=(box["x0"] + box["x1"]) / 2.0,
-            y=box["y1"] - 0.25,
+            y=box["y1"] - 0.28,
             text=f"<b>{box['label']}</b>",
             showarrow=False,
-            font=dict(size=12, color="#e2e8f0"),
+            font=dict(size=13, color="#e2e8f0"),
         )
 
-    # Router TX anchor coordinates
-    rx_tx = (5.0, 5.45)
+    # Router TX anchor coordinates (centered cleanly below Living Room header)
+    rx_tx = (7.0, 5.95)
 
     # Draw Fresnel links for Bedroom (csi01) & Bathroom (csi02)
     link_specs = [
-        ("bedroom", "csi01", (1.6, 1.55)),
-        ("bathroom", "csi02", (8.4, 1.55)),
+        ("bedroom", "csi01", (2.1, 1.85)),
+        ("bathroom", "csi02", (11.9, 1.85)),
     ]
     for loc, dev, (nx, ny) in link_specs:
         rec = csi_by_loc.get(loc)
@@ -162,7 +176,7 @@ def _build_fresnel_room_map(
                 mode="lines",
                 fill="toself",
                 fillcolor=fill_color,
-                line=dict(color=line_color, width=2.0, dash="dot" if tag == "NO_CSI_FRAMES" else "solid"),
+                line=dict(color=line_color, width=2.2, dash="dot" if tag == "NO_CSI_FRAMES" else "solid"),
                 name=f"Link: Router → {dev} ({loc})",
                 hoverinfo="skip",
                 showlegend=False,
@@ -174,29 +188,26 @@ def _build_fresnel_room_map(
                 x=[rx_tx[0], nx],
                 y=[rx_tx[1], ny],
                 mode="lines",
-                line=dict(color=line_color, width=2.5 if tag == "DIRECT_LOS_CROSSING" else 1.2, dash="dash"),
+                line=dict(color=line_color, width=2.6 if tag == "DIRECT_LOS_CROSSING" else 1.3, dash="dash"),
                 hoverinfo="skip",
                 showlegend=False,
             )
         )
 
-        # Activity blob along link / room when active
+        # Activity callout placed inside open room interior (never overlapping titles or nodes)
         if rec and tag in ("DIRECT_LOS_CROSSING", "OFF_AXIS_MULTIPATH", "STATIONARY_PRESENCE"):
             iz = rec.get("instant_z") or 0.0
             sz = rec.get("static_z") or 0.0
             intensity = max(float(iz), float(sz), 2.0)
-            blob_size = min(62, max(24, int(18 + intensity * 3.5)))
-            bx = (rx_tx[0] + nx) / 2.0 if tag == "DIRECT_LOS_CROSSING" else (nx + 0.8 if loc == "bedroom" else nx - 0.8)
-            by = (rx_tx[1] + ny) / 2.0 if tag == "DIRECT_LOS_CROSSING" else ny + 0.65
+            blob_size = min(58, max(28, int(20 + intensity * 3.0)))
+            bx = 4.95 if loc == "bedroom" else 9.05
+            by = 2.55 if tag == "DIRECT_LOS_CROSSING" else 2.20
             fig.add_trace(
                 go.Scatter(
                     x=[bx],
                     y=[by],
-                    mode="markers+text",
-                    marker=dict(size=blob_size, color=line_color, opacity=0.55, line=dict(color="#ffffff", width=1.5)),
-                    text=[f"{pretty_tag}<br>z={intensity:.1f}"],
-                    textposition="middle center",
-                    textfont=dict(size=10, color="#ffffff"),
+                    mode="markers",
+                    marker=dict(size=blob_size, color=line_color, opacity=0.42, line=dict(color="#ffffff", width=1.5)),
                     hovertext=(
                         f"{dev} ({loc}) | {pretty_tag}<br>"
                         f"instant_z={rec.get('instant_z')} | static_z={rec.get('static_z')}<br>"
@@ -206,8 +217,19 @@ def _build_fresnel_room_map(
                     showlegend=False,
                 )
             )
+            fig.add_annotation(
+                x=bx,
+                y=by,
+                text=f"<b>{pretty_tag}</b><br>z={intensity:.1f}",
+                showarrow=False,
+                font=dict(size=11, color="#ffffff"),
+                bgcolor="rgba(15, 23, 42, 0.78)",
+                bordercolor=line_color,
+                borderwidth=1,
+                borderpad=4,
+            )
 
-        # Node marker + live stats card
+        # Node marker + non-overlapping stats card directly below diamond
         lwt = status_by_dev.get(dev, "NO LWT")
         if rec:
             hover = (
@@ -231,53 +253,80 @@ def _build_fresnel_room_map(
             go.Scatter(
                 x=[nx],
                 y=[ny],
-                mode="markers+text",
-                marker=dict(size=18, color=line_color, symbol="diamond", line=dict(color="#ffffff", width=1.5)),
-                text=[label_txt],
-                textposition="bottom center",
-                textfont=dict(size=11, color="#f8fafc"),
+                mode="markers",
+                marker=dict(size=18, color=line_color, symbol="diamond", line=dict(color="#ffffff", width=1.6)),
                 hovertext=hover,
                 hoverinfo="text",
                 showlegend=False,
             )
         )
+        fig.add_annotation(
+            x=nx,
+            y=ny - 0.85,
+            text=label_txt,
+            showarrow=False,
+            font=dict(size=11, color="#f8fafc"),
+            bgcolor="rgba(15, 23, 42, 0.72)",
+            borderpad=4,
+        )
 
-    # Router TX Anchor + Living Room Nodes (sensor01, cam01)
+    # Router TX Anchor + Living Room Nodes (widely spaced, zero text overlap)
     fig.add_trace(
         go.Scatter(
             x=[rx_tx[0]],
             y=[rx_tx[1]],
-            mode="markers+text",
-            marker=dict(size=20, color="#3b82f6", symbol="star", line=dict(color="#ffffff", width=1.5)),
-            text=["<b>2.4 GHz Wi-Fi Router</b><br>(TX Anchor)"],
-            textposition="top center",
-            textfont=dict(size=11, color="#93c5fd"),
+            mode="markers",
+            marker=dict(size=22, color="#3b82f6", symbol="star", line=dict(color="#ffffff", width=1.5)),
             hovertext="Home 2.4 GHz Router (Shared TX Anchor for Link 1 & Link 2)",
             hoverinfo="text",
             showlegend=False,
         )
     )
+    fig.add_annotation(
+        x=rx_tx[0],
+        y=rx_tx[1] + 0.52,
+        text="<b>2.4 GHz Wi-Fi Router</b> (TX Anchor)",
+        showarrow=False,
+        font=dict(size=11, color="#93c5fd"),
+    )
+
     s01_lwt = status_by_dev.get("sensor01", "n/a")
     c01_lwt = status_by_dev.get("cam01", "n/a")
     fig.add_trace(
         go.Scatter(
-            x=[3.3, 6.7],
-            y=[4.7, 4.7],
-            mode="markers+text",
-            marker=dict(size=15, color=["#f97316", "#8b5cf6"], symbol=["circle", "square"], line=dict(color="#ffffff", width=1.2)),
-            text=[f"<b>sensor01</b> [{s01_lwt}]<br>{latest_living_state}", f"<b>cam01</b> [{c01_lwt}]<br>YOLO On-Demand"],
-            textposition="bottom center",
-            textfont=dict(size=10, color="#e2e8f0"),
+            x=[3.8, 10.2],
+            y=[5.55, 5.55],
+            mode="markers",
+            marker=dict(size=16, color=["#f97316", "#8b5cf6"], symbol=["circle", "square"], line=dict(color="#ffffff", width=1.3)),
+            hovertext=[f"sensor01 [{s01_lwt}] · {latest_living_state}", f"cam01 [{c01_lwt}] · YOLO On-Demand"],
             hoverinfo="text",
             showlegend=False,
         )
     )
+    fig.add_annotation(
+        x=3.8,
+        y=4.85,
+        text=f"<b>sensor01</b> [{s01_lwt}]<br>{latest_living_state}",
+        showarrow=False,
+        font=dict(size=11, color="#f8fafc"),
+        bgcolor="rgba(15, 23, 42, 0.70)",
+        borderpad=3,
+    )
+    fig.add_annotation(
+        x=10.2,
+        y=4.85,
+        text=f"<b>cam01</b> [{c01_lwt}]<br>YOLO On-Demand",
+        showarrow=False,
+        font=dict(size=11, color="#f8fafc"),
+        bgcolor="rgba(15, 23, 42, 0.70)",
+        borderpad=3,
+    )
 
     fig.update_layout(
-        height=460,
-        margin=dict(l=10, r=10, t=20, b=10),
-        xaxis=dict(range=[0, 10], visible=False, fixedrange=True),
-        yaxis=dict(range=[0, 7.1], visible=False, scaleanchor="x", scaleratio=1, fixedrange=True),
+        height=540,
+        margin=dict(l=12, r=12, t=16, b=12),
+        xaxis=dict(range=[0.0, 14.0], autorange=False, visible=False, fixedrange=True),
+        yaxis=dict(range=[0.0, 7.6], autorange=False, visible=False, fixedrange=True),
         plot_bgcolor="#0f172a",
         paper_bgcolor="#0f172a",
     )
@@ -285,10 +334,11 @@ def _build_fresnel_room_map(
 
 
 def main() -> None:
-    st.title("TillYes Home Guardian — Local Multimodal, Vision & Wi-Fi CSI Analytics")
+    st.title("TillYes Home Guardian — Local Multimodal, Vision, CSI & Sensor Fusion Analytics")
     st.caption(
         "100% Local-First DuckDB Medallion (`bronze` → `silver` → `gold`) · "
-        "Multisensor (`sensor01`) + Event-Triggered Local YOLO (`cam01`) + Multi-Room Wi-Fi CSI (`csi01`, `csi02`)"
+        "Multisensor (`sensor01`) + Event-Triggered Local YOLO (`cam01`) + "
+        "Multi-Room Wi-Fi CSI (`csi01`, `csi02`) + Phase 6 Transparent Rule-Based Fusion"
     )
 
     with st.sidebar:
@@ -303,7 +353,8 @@ def main() -> None:
                     counts = rebuild_medallion(db_path)
                 st.success(
                     f"Rebuilt: {counts['silver.sensor_readings']:,} Silver · "
-                    f"{counts['gold.occupancy_sessions']} Sessions"
+                    f"{counts.get('gold.fused_home_timeline', 0):,} Fused 1s · "
+                    f"{counts.get('gold.fused_room_episodes', 0)} Episodes"
                 )
         with col_b:
             if st.button("Refresh", use_container_width=True):
@@ -406,11 +457,11 @@ def main() -> None:
     k1.metric("Sensor Status (LWT)", latest_status, delta=f"fw {latest_fw}")
     k2.metric("Bronze Raw Packets", f"{int(counts_df['bronze_rows'].iloc[0]):,}", delta=f"{int(counts_df['malformed_rows'].iloc[0])} malformed")
     k3.metric("Occupancy Sessions", f"{int(counts_df['session_count'].iloc[0])}")
-    k4.metric("YOLO Vision Checks", f"{vision_snaps}", delta=f"{vision_hits} person confirmed")
+    k4.metric("YOLO Vision Checks", f"{vision_snaps}", delta=f"{vision_hits}/{vision_snaps} frames w/ person")
     k5.metric("False SOUND_DO Filtered", f"{int(counts_df['false_sound_events'].iloc[0]):,}")
     k6.metric("Ultrasonic Spikes Cleaned", f"{int(counts_df['spikes_removed'].iloc[0]):,}")
 
-    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
+    tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(
         [
             "1. Occupancy & Telemetry",
             "2. Zone Transitions (Where?)",
@@ -418,6 +469,7 @@ def main() -> None:
             "4. Device & LWT Health",
             "5. Vision Verification (YOLO)",
             "6. Wi-Fi CSI Room Map",
+            "7. Sensor Fusion & Ablation",
         ]
     )
 
@@ -837,6 +889,12 @@ def main() -> None:
                 camera_sensor,
                 person_detected,
                 person_count,
+                owner_detected,
+                guest_count,
+                unverified_person_count,
+                min_guests_implied,
+                person_identities,
+                owner_max_similarity,
                 object_count,
                 max_person_conf,
                 detected_classes,
@@ -1160,6 +1218,395 @@ def main() -> None:
             with col_c2:
                 st.subheader("Per-Link 1-Minute CSI Rollups (`gold.csi_activity_1m`)")
                 st.dataframe(csi_1m_df, use_container_width=True, hide_index=True)
+
+    # -------------------------------------------------------------------------
+    # TAB 7: Phase 6 Transparent Rule-Based Multimodal Sensor Fusion & Ablation
+    # -------------------------------------------------------------------------
+    with tab7:
+        st.subheader("Phase 6 Transparent Rule-Based Multimodal Sensor Fusion (`gold.fused_home_timeline`)")
+        st.info(
+            "**100% Explainable & Parity-Verified (`fusion_rules.py` spec v1.0 ↔ DuckDB SQL):** "
+            "Every 1-second decision emits an explicit `decision_rule` (`R0`–`R10`), discrete `evidence_tier` "
+            "(zero fabricated confidence percentages), `lighting_regime`, `supporting_modalities`, and "
+            "`conflicting_modalities`. Supports both `router_anchored` (Shared-Router-Apex & corridor-bleed "
+            "suppression) and dedicated `peer_local` ESP32-to-ESP32 links."
+        )
+
+        if not (
+            table_exists(db_path, "gold", "fused_home_timeline")
+            and table_exists(db_path, "gold", "fused_room_episodes")
+            and table_exists(db_path, "gold", "fusion_ablation_summary")
+        ):
+            st.warning(
+                "Phase 6 fusion Gold tables are not built in this DuckDB file yet. "
+                "Click **Rebuild Gold** in the left sidebar (or run `.venv/bin/python data_pipeline/build_medallion.py`)."
+            )
+        else:
+            ab_all_df = query_df(
+                db_path,
+                """
+                SELECT *
+                FROM gold.fusion_ablation_summary
+                """,
+            )
+            ep_df = query_df(
+                db_path,
+                """
+                SELECT *
+                FROM gold.fused_room_episodes
+                ORDER BY episode_id DESC
+                """,
+            )
+
+            all_slice = ab_all_df[ab_all_df["eval_slice"] == "all_observed_seconds"]
+            fused_row = all_slice[all_slice["strategy"] == "fused_rule_baseline"]
+            naive_row = all_slice[all_slice["strategy"] == "naive_unfused_all"]
+
+            if not fused_row.empty and not naive_row.empty:
+                f_rec = fused_row.iloc[0]
+                n_rec = naive_row.iloc[0]
+                fk1, fk2, fk3, fk4, fk5 = st.columns(5)
+                fk1.metric(
+                    "Fused 1 s Timeline",
+                    f"{int(f_rec['evaluated_seconds']):,} s",
+                    delta=f"{len(ep_df)} stitched episodes",
+                )
+                conflict_drop = int(n_rec["multi_room_conflict_seconds"]) - int(f_rec["multi_room_conflict_seconds"])
+                fk2.metric(
+                    "Multi-Room Conflicts",
+                    f"{int(f_rec['multi_room_conflict_seconds']):,} s",
+                    delta=f"-{conflict_drop} s vs naive unfused" if conflict_drop >= 0 else f"+{-conflict_drop} s",
+                    delta_color="inverse" if conflict_drop < 0 else "normal",
+                )
+                fk3.metric(
+                    "Corridor Bleed / Apex Resolved",
+                    f"{int(f_rec['corridor_bleed_suppressed_seconds']):,} s",
+                )
+                fk4.metric(
+                    "Static Drift Quarantined (R8c)",
+                    f"{int(f_rec['ambiguous_drift_quarantined_seconds']):,} s",
+                )
+                fk5.metric(
+                    "Multimodal Corroborated",
+                    f"{int(f_rec['corroborated_multimodal_seconds']):,} s",
+                    delta=f"+{int(f_rec['stationary_recovered_seconds']):,} s non-PIR recovered",
+                )
+
+            st.markdown("---")
+            st.subheader("Single-Modality vs. Naive Unfused vs. Fused Rule Baseline (`gold.fusion_ablation_summary`)")
+            slice_labels = {
+                "all_observed_seconds": "All Observed Seconds",
+                "three_board_overlap": "3-Board Simultaneous Overlap (sensor01 + csi01 + csi02)",
+                "two_board_s01_csi02": "2-Board Overlap (sensor01 + csi02, csi01 offline)",
+                "dark_or_dim_lighting": "Dark or Dim Lighting (< 20 lux)",
+                "vision_online_sessions": "Vision Online Sessions (cam01 LWT online)",
+            }
+            avail_slices = list(ab_all_df["eval_slice"].unique())
+            selected_slice = st.selectbox(
+                "Evaluation Slice",
+                options=avail_slices,
+                format_func=lambda s: slice_labels.get(s, s),
+                index=0,
+            )
+            slice_df = ab_all_df[ab_all_df["eval_slice"] == selected_slice].copy()
+
+            ab_col1, ab_col2 = st.columns(2)
+            with ab_col1:
+                fig_ab_cov = go.Figure()
+                fig_ab_cov.add_trace(
+                    go.Bar(
+                        x=slice_df["strategy"],
+                        y=slice_df["active_seconds"],
+                        name="Active Occupancy Seconds",
+                        marker_color="#0284c7",
+                        text=slice_df["active_seconds"],
+                        textposition="auto",
+                    )
+                )
+                fig_ab_cov.add_trace(
+                    go.Bar(
+                        x=slice_df["strategy"],
+                        y=slice_df["stationary_recovered_seconds"],
+                        name="Non-PIR Stationary / Multi-Room Recovered",
+                        marker_color="#06b6d4",
+                    )
+                )
+                fig_ab_cov.add_trace(
+                    go.Bar(
+                        x=slice_df["strategy"],
+                        y=slice_df["dark_dim_active_seconds"],
+                        name="Dark / Dim Active (< 20 lux)",
+                        marker_color="#8b5cf6",
+                    )
+                )
+                fig_ab_cov.update_layout(
+                    barmode="group",
+                    height=360,
+                    title=f"Coverage & Blind-Spot Recovery — {slice_labels.get(selected_slice, selected_slice)}",
+                    xaxis_title="Strategy",
+                    yaxis_title="Seconds",
+                    margin=dict(l=20, r=20, t=45, b=20),
+                )
+                st.plotly_chart(fig_ab_cov, use_container_width=True)
+
+            with ab_col2:
+                fig_ab_hyg = go.Figure()
+                fig_ab_hyg.add_trace(
+                    go.Bar(
+                        x=slice_df["strategy"],
+                        y=slice_df["multi_room_conflict_seconds"],
+                        name="Multi-Room Conflicts (Unresolved)",
+                        marker_color="#ef4444",
+                    )
+                )
+                fig_ab_hyg.add_trace(
+                    go.Bar(
+                        x=slice_df["strategy"],
+                        y=slice_df["corridor_bleed_suppressed_seconds"],
+                        name="Corridor Bleed / Apex Resolved",
+                        marker_color="#f59e0b",
+                    )
+                )
+                fig_ab_hyg.add_trace(
+                    go.Bar(
+                        x=slice_df["strategy"],
+                        y=slice_df["ambiguous_drift_quarantined_seconds"],
+                        name="Static Drift Quarantined",
+                        marker_color="#a855f7",
+                    )
+                )
+                fig_ab_hyg.add_trace(
+                    go.Bar(
+                        x=slice_df["strategy"],
+                        y=slice_df["corroborated_multimodal_seconds"],
+                        name="Corroborated Multimodal (>= 2 Modalities)",
+                        marker_color="#10b981",
+                    )
+                )
+                fig_ab_hyg.update_layout(
+                    barmode="group",
+                    height=360,
+                    title="Conflict Elimination, Drift Quarantine & Corroboration",
+                    xaxis_title="Strategy",
+                    yaxis_title="Seconds",
+                    margin=dict(l=20, r=20, t=45, b=20),
+                )
+                st.plotly_chart(fig_ab_hyg, use_container_width=True)
+
+            st.dataframe(slice_df, use_container_width=True, hide_index=True)
+
+            st.markdown("---")
+            rule_col1, rule_col2 = st.columns([1.2, 1.0])
+            with rule_col1:
+                st.subheader("Transparent Decision Rule Breakdown (`R0`–`R10`)")
+                rule_df = query_df(
+                    db_path,
+                    """
+                    SELECT
+                        decision_rule,
+                        evidence_tier,
+                        dominant_room,
+                        COUNT(*) AS seconds
+                    FROM gold.fused_home_timeline
+                    GROUP BY decision_rule, evidence_tier, dominant_room
+                    ORDER BY seconds DESC
+                    """,
+                )
+                if not rule_df.empty:
+                    tier_colors = {
+                        "CORROBORATED_MULTIMODAL": "#10b981",
+                        "STRONG_SINGLE_MODALITY": "#0284c7",
+                        "WEAK_OR_AMBIGUOUS": "#f59e0b",
+                        "QUIET": "#64748b",
+                        "NO_SENSORS_ONLINE": "#94a3b8",
+                    }
+                    fig_rules = px.bar(
+                        rule_df.iloc[::-1],
+                        x="seconds",
+                        y="decision_rule",
+                        color="evidence_tier",
+                        color_discrete_map=tier_colors,
+                        orientation="h",
+                        hover_data=["dominant_room"],
+                        title="1-Second Rule Firing Counts Colored by Honest Evidence Tier",
+                        labels={"seconds": "Seconds", "decision_rule": "Decision Rule", "evidence_tier": "Evidence Tier"},
+                    )
+                    fig_rules.update_layout(height=420, margin=dict(l=10, r=20, t=40, b=20))
+                    st.plotly_chart(fig_rules, use_container_width=True)
+
+            with rule_col2:
+                st.subheader("Router-CSI Bleed Audit & Lighting Context")
+                csi_bleed_df = query_df(
+                    db_path,
+                    """
+                    SELECT
+                        CASE
+                            WHEN decision_rule IN ('R1_LR_VISION_CONFIRMED', 'R2_LR_MULTIMODAL',
+                                                   'R4b_LR_PIR_SUPPRESSES_CSI_BLEED', 'R5b_LR_STATIONARY_SUPPRESSES_CSI_BLEED')
+                                THEN 'Living Room Corridor Bleed Suppressed'
+                            WHEN decision_rule = 'R3_SHARED_ROUTER_APEX'
+                                THEN 'Shared-Router-Apex (Living Room / Hall)'
+                            WHEN decision_rule = 'R8c_CSI_STATIC_DRIFT_CANDIDATE'
+                                THEN 'Uncorroborated Static Drift Quarantined'
+                            WHEN dominant_room = 'bedroom' THEN 'Bedroom CSI Primary'
+                            WHEN dominant_room = 'bathroom' THEN 'Bathroom CSI Primary'
+                            ELSE dominant_room
+                        END AS csi_outcome,
+                        COUNT(*) AS seconds
+                    FROM gold.fused_home_timeline
+                    WHERE lr_online AND (bed_motion OR bed_stationary OR bath_motion OR bath_stationary)
+                    GROUP BY 1
+                    ORDER BY seconds DESC
+                    """,
+                )
+                if not csi_bleed_df.empty:
+                    fig_bleed = px.pie(
+                        csi_bleed_df,
+                        names="csi_outcome",
+                        values="seconds",
+                        hole=0.45,
+                        title="How Active CSI Seconds Resolve When sensor01 Is Online",
+                    )
+                    fig_bleed.update_layout(height=260, margin=dict(l=10, r=10, t=40, b=10))
+                    st.plotly_chart(fig_bleed, use_container_width=True)
+
+                lux_audit_df = query_df(
+                    db_path,
+                    """
+                    SELECT
+                        lighting_regime,
+                        COUNT(*) AS total_s,
+                        COUNT(*) FILTER (WHERE dominant_room NOT IN ('none', 'unknown', 'ambiguous') AND fusion_state != 'AMBIENT_CANDIDATE') AS active_s,
+                        COUNT(*) FILTER (WHERE cam_person_confirmed) AS vision_confirmed_s,
+                        COUNT(*) FILTER (WHERE vision_context_degraded) AS cam_degraded_s
+                    FROM gold.fused_home_timeline
+                    GROUP BY lighting_regime
+                    ORDER BY total_s DESC
+                    """,
+                )
+                st.dataframe(lux_audit_df, use_container_width=True, hide_index=True)
+
+            st.markdown("---")
+            st.subheader("Stitched Whole-Home Fused Room Episodes (`gold.fused_room_episodes`)")
+            if not ep_df.empty:
+                ep_sum = (
+                    ep_df.groupby("dominant_room", as_index=False)
+                    .agg(
+                        episodes=("episode_id", "count"),
+                        total_duration_s=("duration_s", "sum"),
+                        bleed_suppressed_s=("corridor_bleed_suppressed_seconds", "sum"),
+                    )
+                    .sort_values("total_duration_s", ascending=False)
+                )
+                fig_ep = px.bar(
+                    ep_sum,
+                    x="dominant_room",
+                    y="total_duration_s",
+                    text="episodes",
+                    color="dominant_room",
+                    title="Total Fused Dwell Time by Room (bar label = episode count)",
+                    labels={"dominant_room": "Fused Room / Zone", "total_duration_s": "Total Duration (s)"},
+                )
+                fig_ep.update_layout(showlegend=False, height=300, margin=dict(l=20, r=20, t=40, b=20))
+                st.plotly_chart(fig_ep, use_container_width=True)
+                st.dataframe(ep_df, use_container_width=True, hide_index=True)
+            else:
+                st.write("No fused room episodes recorded yet.")
+
+            st.markdown("---")
+            st.subheader("Interactive 1-Second Decision & Conflict Explorer (`gold.fused_home_timeline`)")
+            f_col1, f_col2, f_col3 = st.columns([1.0, 1.2, 1.0])
+            rooms_avail = query_df(
+                db_path, "SELECT DISTINCT dominant_room FROM gold.fused_home_timeline ORDER BY 1"
+            )["dominant_room"].tolist()
+            rules_avail = query_df(
+                db_path, "SELECT DISTINCT decision_rule FROM gold.fused_home_timeline ORDER BY 1"
+            )["decision_rule"].tolist()
+            with f_col1:
+                sel_rooms = st.multiselect("Filter Room", options=rooms_avail, default=[])
+            with f_col2:
+                sel_rules = st.multiselect("Filter Decision Rule", options=rules_avail, default=[])
+            with f_col3:
+                only_conflicts = st.checkbox(
+                    "Only bleed / conflict / drift seconds",
+                    value=True,
+                )
+
+            where_clauses: list[str] = []
+            q_params: list = []
+            if sel_rooms:
+                placeholders = ", ".join(["?"] * len(sel_rooms))
+                where_clauses.append(f"dominant_room IN ({placeholders})")
+                q_params.extend(sel_rooms)
+            if sel_rules:
+                placeholders = ", ".join(["?"] * len(sel_rules))
+                where_clauses.append(f"decision_rule IN ({placeholders})")
+                q_params.extend(sel_rules)
+            if only_conflicts:
+                where_clauses.append(
+                    "(corridor_bleed_suppressed OR shared_router_apex "
+                    "OR len(conflicting_modalities) > 0 "
+                    "OR decision_rule = 'R8c_CSI_STATIC_DRIFT_CANDIDATE')"
+                )
+            where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+
+            audit_rows_df = query_df(
+                db_path,
+                f"""
+                SELECT
+                    bucket_ts,
+                    dominant_room,
+                    fusion_state,
+                    evidence_tier,
+                    decision_rule,
+                    lighting_regime,
+                    supporting_modalities,
+                    conflicting_modalities,
+                    corridor_bleed_suppressed,
+                    lr_pir,
+                    lr_ultrasonic_near,
+                    lr_light_lux,
+                    cam_person_confirmed,
+                    bed_motion,
+                    bath_motion,
+                    bed_stationary,
+                    bath_stationary,
+                    available_modalities
+                FROM gold.fused_home_timeline
+                {where_sql}
+                ORDER BY bucket_ts DESC
+                LIMIT 250
+                """,
+                q_params or None,
+            )
+            st.caption(f"Showing up to 250 newest matching 1-second rows ({len(audit_rows_df)} returned).")
+            st.dataframe(audit_rows_df, use_container_width=True, hide_index=True)
+
+            st.markdown("---")
+            st.subheader("Ground-Truth Walk-Test Evaluation (`gold.fusion_eval_summary` & `gold.fusion_eval_by_scenario`)")
+            try:
+                eval_sum_df = query_df(db_path, "SELECT * FROM gold.fusion_eval_summary")
+                eval_scen_df = query_df(db_path, "SELECT * FROM gold.fusion_eval_by_scenario")
+            except Exception:
+                eval_sum_df = pd.DataFrame()
+                eval_scen_df = pd.DataFrame()
+
+            if eval_sum_df.empty:
+                st.info(
+                    "No labeled walk-test sessions recorded yet. Record a hands-free 3-minute walk-test to "
+                    "populate honest TP/FP/FN/TN, Precision, Recall, F1, False-Alarm Rate, and Room Accuracy:\n\n"
+                    "```\n.venv/bin/python data_pipeline/label_session.py --guided --speak --topology peer_local\n```"
+                )
+            else:
+                st.dataframe(eval_sum_df, use_container_width=True, hide_index=True)
+                if not eval_scen_df.empty:
+                    piv = eval_scen_df.pivot(
+                        index=["scenario_code", "expected_room", "labeled_seconds"],
+                        columns="strategy",
+                        values="scenario_correct_pct",
+                    ).reset_index()
+                    st.markdown("**Per-Scenario Correctness (%) — Single Modalities vs. Fused Rule Baseline**")
+                    st.dataframe(piv, use_container_width=True, hide_index=True)
 
 
 if __name__ == "__main__":

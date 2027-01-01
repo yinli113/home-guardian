@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
+### Added
+- `data_pipeline/fusion_rules.py` & `tests/test_fusion_engine.py`: single-source-of-truth transparent rule-based multimodal fusion engine (`spec v1.0`, ordered rules `R0`–`R10`) handling LWT health weighting, qualitative `lighting_regime` (`PITCH_DARK` / `DIM` / `INDOOR_NORMAL` / `BRIGHT`), discrete `evidence_tier` (zero fabricated confidence %), explicit `supporting_modalities` / `conflicting_modalities`, router-anchored corridor bleed suppression, classic-ESP32 static drift quarantine, and `link_topology='peer_local'` concurrent multi-room support (`R1_MULTI_ROOM_LOCAL_CONCURRENT`).
+- `firmware/experiments/11_peer_local_csi/11_peer_local_csi.ino` (`v0.1.0`) & `secrets.h.example`: unified dual-role same-channel ESP-NOW HT20 MCS0 OFDM peer CSI firmware (`csi02` Bathroom = `PEER_TX` @ `25 Hz`; `csi01` Bedroom = `PEER_RX` strictly MAC-filtered to `csi02` publishing `schema_version: "1.2"` + `link_topology: "peer_local"`).
+- `vision/face_identity.py` & `vision/enroll_owner.py`: 100% local in-RAM multi-person (`≥ 3`) `"you"` vs. `"guest"` / `"unverified"` owner recognition using OpenCV native `FaceDetectorYN` (YuNet) & `FaceRecognizerSF` (SFace 128-D) with gitignored numeric `vision/models/owner_profile.json`, hands-free voice countdown enrollment (`--delay`, `--auto-rotate`, `--verify-after`, `--speak`), and zero raw images saved.
+- `data_pipeline/label_session.py` & `tests/test_ground_truth_eval.py`: local ground-truth walk-test scenario labeler (`--guided --speak`, `--interactive`, `--load-jsonl`, `--eval`) storing session-isolated labels in gitignored `database/bronze/ground_truth_labels.jsonl` and DuckDB `bronze.ground_truth_labels` for leak-free Phase 7 splits.
+
+### Changed
+- `data_pipeline/schema.sql`, `data_pipeline/transform.sql` & `data_pipeline/build_medallion.py`: added `bronze.ground_truth_labels`, `link_topology` in `silver.csi_readings`, identity columns in `silver.vision_detections`, and 5 new Gold tables (`gold.fused_home_timeline`, `gold.fused_room_episodes`, `gold.fusion_ablation_summary`, `gold.fusion_eval_summary`, `gold.fusion_eval_by_scenario`); verified `100.0%` SQL-vs-Python parity across all timeline seconds.
+- `vision/yolo_worker.py` & `tests/test_vision_worker.py`: upgraded to `schema_version: "1.1"` multi-person detection (`iou=0.7, max_det=50`) with automatic local owner profile loading (`owner_detected`, `guest_count`, `unverified_person_count`, `min_guests_implied`, `person_identities`).
+- `dashboard/phase3_streamlit.py`: added Tab 7 (`7. Sensor Fusion & Ablation`) including ground-truth evaluation tables, added identity columns to Tab 5, clarified KPI label (`X/Y frames w/ person`), and fixed Tab 6 Plotly Fresnel map aspect collapse (`height=540`).
+- `dashboard/csi_room_map_server.py`, `dashboard/csi_room_map.html` & `tests/test_realtime_room_map.py`: added live Phase 6 rule/tier/lighting/conflict badges, debounced polite screen-reader announcer, `forced-colors` fallback, live `YOU`/`G` label, `PEER_TX_ACTIVE` display for `csi02`, automatic baseline reset on topology switch, and dedicated `csi02 (TX) → csi01 (RX)` Fresnel oval rendering.
+- `data_pipeline/csi_probe_worker.py` & `tests/test_csi_probe_worker.py`: automatically pauses redundant LAN UDP probes for `peer_local` ESP-NOW nodes (`41/41` repository unit tests passing).
+- `PROJECT_STATUS.md` & `docs/hardware/hardware_inventory.md`: documented Phase 6 hardware validation, `11_peer_local_csi` `v0.1.0`, tripod `--rotate 180` owner enrollment, and `walk_20270101_155932` evaluation metrics.
+
+### Verified (Hardware)
+- **Phase 6 Multimodal Fusion, `peer_local` ESP-NOW CSI & Owner Vision hardware-validated (`2027-01-01`):**
+  - Enrolled `6/6` poses for `cam01` on tripod (`--rotate 180`, `face_score=0.868–0.928`) and verified live `"you"` recognition (`conf=0.90–0.93`, `sim=0.7069`).
+  - Flashed & boot-provenance verified `11_peer_local_csi` `v0.1.0` (`GIT_SHA: ecdba1f-dirty`) on `csi02` (`PEER_TX`, `25.0 Hz`, `enq_err=0`) and `csi01` (`PEER_RX`, `77,129` real 52-subcarrier LLTF frames, `0` `fwi_frames`, `0` drops, `-52.0 dBm` doorway baseline, `-15.8 dB` body shadow / `instant_z = 16.18` on crossing).
+  - Ran live 6-scenario hands-free 4-board walk-test (`walk_20270101_155932`, `108` labeled seconds in `database/home_guardian.duckdb`, `55,606` Bronze rows, `0` malformed): `fused_rule_baseline` achieved **F1 `75.5%`** (Precision `93.4%`, Recall `63.3%`, Room Acc `63.3%`, `0` conflicts), beating every single modality (`pir_only` `67.6%`, `vision_only` `43.5%`, `ultrasonic_only` `14.4%`, `csi_only` `12.2%`), with **`0.0%` (`0/72 s`) Living Room / near-router bleed** into `peer_local` CSI (down from `63.5%` under `router_anchored`) and `0` false alarms across all `13/13` settled `EMPTY_QUIET` seconds.
+
+## [0.5.0] - 2026-12-31
+
 ### Added
 - `firmware/experiments/10_wifi_csi_mqtt/10_wifi_csi_mqtt.ino` (`v0.1.0`) & `secrets.h.example`: unified wireless Wi-Fi CSI-over-MQTT firmware compiling cleanly for both `YD-ESP32-S3` (`csi01`, `bedroom`) and `Adafruit Feather ESP32 V2` (`csi02`, `bathroom`) via compile-time macros (`NODE_DEVICE_ID`, `NODE_LOCATION`, `TARGET_FQBN`, `BUILD_GIT_SHA`), with Core-0/Core-1 spinlock-guarded 16-slot static CSI ring buffer, BSSID filter, `WIFI_PS_NONE`, 52-subcarrier AGC normalization, on-device dual-delta (`instant_delta`/`peak` + calm-air adaptive `static_delta`/`peak`), 3-band spectrum (`band_low`, `band_mid`, `band_high`, `subcarrier_std`), ms-precision UTC NTP (`gettimeofday()`), LAN UDP probe listener (`:3333`), and retained QoS-1 MQTT LWT.
 - `data_pipeline/csi_probe_worker.py` & `tests/test_csi_probe_worker.py`: auto-discovering private-LAN-only 25 Hz staggered UDP probe worker that discovers online `role="wifi_csi"` nodes via retained MQTT `/status` and pauses/resumes automatically on LWT `"offline"`/`"online"`.

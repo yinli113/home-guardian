@@ -40,6 +40,17 @@ import requests
 from PIL import Image
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from vision.face_identity import (  # noqa: E402
+    DEFAULT_OWNER_PROFILE_PATH,
+    OpenCvFaceIdentityMatcher,
+    OwnerProfile,
+    PersonIdentityResult,
+    summarize_identities,
+)
+
 DEFAULT_MODEL_PATH = REPO_ROOT / "vision" / "models" / "yolo11n.pt"
 
 DEFAULT_TRIGGER_EVENTS = frozenset({"PIR_MOTION_START", "SOUND_EVENT", "LIGHT_CHANGE"})
@@ -76,9 +87,13 @@ class DetectionItem:
     cy: float
     w: float
     h: float
+    identity: str | None = None
+    identity_reason: str | None = None
+    face_detected: bool | None = None
+    owner_similarity: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "class": self.label,
             "class_id": self.class_id,
             "conf": round(self.conf, 4),
@@ -87,6 +102,14 @@ class DetectionItem:
             "w": round(self.w, 4),
             "h": round(self.h, 4),
         }
+        if self.identity is not None:
+            out["identity"] = self.identity
+            out["identity_reason"] = self.identity_reason
+            out["face_detected"] = bool(self.face_detected)
+            out["owner_similarity"] = (
+                round(float(self.owner_similarity), 4) if self.owner_similarity is not None else None
+            )
+        return out
 
 
 class DetectorProtocol(Protocol):
@@ -318,6 +341,8 @@ class UltralyticsYoloDetector:
         results = self._model.predict(
             source=image,
             conf=conf_threshold,
+            iou=0.7,
+            max_det=50,
             device=self.device_backend,
             verbose=False,
         )
@@ -377,14 +402,26 @@ def build_vision_payload(
     device_backend: str,
     conf_threshold: float,
     detections: list[DetectionItem],
+    identity_enabled: bool = False,
 ) -> dict[str, Any]:
     """Assemble schema-versioned structured vision JSON (zero raw image pixels)."""
     utc_iso, epoch_s = utc_now_iso()
     persons = [d for d in detections if d.label == "person"]
     detected_classes = sorted({d.label for d in detections})
 
+    id_results = [
+        PersonIdentityResult(
+            identity=p.identity or "unverified",
+            identity_reason=p.identity_reason or ("no_owner_profile" if not identity_enabled else "no_visible_face"),
+            face_detected=bool(p.face_detected),
+            owner_similarity=p.owner_similarity,
+        )
+        for p in persons
+    ]
+    id_summary = summarize_identities(id_results, identity_enabled=identity_enabled)
+
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "msg_type": "vision_detection",
         "device_id": device_id,
         "location": location,
@@ -410,6 +447,7 @@ def build_vision_payload(
         "object_count": len(detections),
         "max_person_conf": round(max((p.conf for p in persons), default=0.0), 4) if persons else None,
         "detected_classes": detected_classes,
+        **id_summary,
         "detections": [d.to_dict() for d in detections],
     }
 
@@ -476,6 +514,7 @@ class EventTriggeredVisionWorker:
         http_timeout_s: float = 5.0,
         enable_ultrasonic_step: bool = True,
         rotate_cw: int = 0,
+        identity_matcher: OpenCvFaceIdentityMatcher | None = None,
     ) -> None:
         if rotate_cw % 360 not in (0, 90, 180, 270):
             raise ValueError(f"rotate_cw must be 0, 90, 180, or 270 (got {rotate_cw})")
@@ -487,6 +526,7 @@ class EventTriggeredVisionWorker:
         self.conf_threshold = conf_threshold
         self.http_timeout_s = http_timeout_s
         self.rotate_cw = rotate_cw % 360
+        self.identity_matcher = identity_matcher
 
         self._gate = TriggerGate(
             location=location,
@@ -620,8 +660,26 @@ class EventTriggeredVisionWorker:
 
         img_size = image.size
         t_inf = time.perf_counter()
+        identity_enabled = bool(
+            self.identity_matcher is not None and self.identity_matcher.owner_profile is not None
+        )
         try:
             detections = self.detector.detect(image, self.conf_threshold)
+            if self.identity_matcher is not None:
+                person_indices = [i for i, d in enumerate(detections) if d.label == "person"]
+                if person_indices:
+                    boxes = [(detections[i].cx, detections[i].cy, detections[i].w, detections[i].h) for i in person_indices]
+                    id_results = self.identity_matcher.classify_person_boxes(image, boxes)
+                    updated = list(detections)
+                    for det_idx, id_res in zip(person_indices, id_results):
+                        updated[det_idx] = dataclasses.replace(
+                            updated[det_idx],
+                            identity=id_res.identity,
+                            identity_reason=id_res.identity_reason,
+                            face_detected=id_res.face_detected,
+                            owner_similarity=id_res.owner_similarity,
+                        )
+                    detections = updated
         finally:
             image.close()
         inference_ms = (time.perf_counter() - t_inf) * 1000.0
@@ -645,6 +703,7 @@ class EventTriggeredVisionWorker:
             device_backend=self.detector.device_backend,
             conf_threshold=self.conf_threshold,
             detections=detections,
+            identity_enabled=identity_enabled,
         )
 
         if publish:
@@ -656,7 +715,9 @@ class EventTriggeredVisionWorker:
         print(
             f"[VISION] #{payload['sequence_id']} trigger={trigger.event}({trigger.source_device}) "
             f"person={payload['person_detected']} count={payload['person_count']} "
-            f"classes={payload['detected_classes']} max_person_conf={payload['max_person_conf']} "
+            f"identities={payload['person_identities']} owner={payload['owner_detected']} "
+            f"guests={payload['guest_count']} classes={payload['detected_classes']} "
+            f"max_person_conf={payload['max_person_conf']} "
             f"fetch={payload['http_fetch_ms']}ms inf={payload['inference_ms']}ms "
             f"total={payload['total_latency_ms']}ms backend={payload['device_backend']}",
             flush=True,
@@ -756,6 +817,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Disable ultrasonic step-change telemetry triggers (listen to /event and /trigger only)",
     )
     parser.add_argument(
+        "--owner-profile",
+        type=pathlib.Path,
+        default=DEFAULT_OWNER_PROFILE_PATH,
+        help="Gitignored numeric owner embedding JSON for 'you' vs 'guest' matching (auto-loaded if present)",
+    )
+    parser.add_argument(
+        "--owner-threshold",
+        type=float,
+        default=None,
+        help="Override SFace cosine similarity threshold for labeling 'you' (default: profile value / 0.38)",
+    )
+    parser.add_argument(
+        "--disable-identity",
+        action="store_true",
+        help="Disable local 'you' vs 'guest' face identity matching even if owner_profile.json exists",
+    )
+    parser.add_argument(
         "--once",
         action="store_true",
         help="Run one immediate snapshot + YOLO inference + MQTT publish and exit",
@@ -766,6 +844,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     detector = UltralyticsYoloDetector(model_path=args.model, device=args.device)
+
+    identity_matcher: OpenCvFaceIdentityMatcher | None = None
+    if not args.disable_identity and args.owner_profile.exists():
+        profile = OwnerProfile.load(args.owner_profile)
+        identity_matcher = OpenCvFaceIdentityMatcher(
+            owner_profile=profile,
+            owner_threshold=args.owner_threshold,
+            auto_download=True,
+        )
+        print(
+            f"[IDENTITY] Loaded local owner profile '{profile.label}' "
+            f"({profile.sample_count} embeddings, threshold>={identity_matcher.owner_threshold:.2f}) "
+            f"from {args.owner_profile}",
+            flush=True,
+        )
+    elif not args.disable_identity:
+        print(
+            f"[IDENTITY] No owner profile found at {args.owner_profile} — people will be labeled 'unverified'. "
+            "Run `.venv/bin/python vision/enroll_owner.py` to enroll 'you' locally.",
+            flush=True,
+        )
+
     worker = EventTriggeredVisionWorker(
         broker=args.broker,
         port=args.port,
@@ -777,6 +877,7 @@ def main(argv: list[str] | None = None) -> int:
         capture_url=args.capture_url,
         enable_ultrasonic_step=not args.no_ultrasonic_step,
         rotate_cw=args.rotate,
+        identity_matcher=identity_matcher,
     )
     if args.once:
         result = worker.run_once()

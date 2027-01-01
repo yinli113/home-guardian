@@ -69,6 +69,25 @@ def parse_csi_status(topic: str, payload: dict[str, Any]) -> CsiTarget | None:
     device_id = str(payload.get("device_id") or (parts[2] if len(parts) >= 4 else "unknown"))
     role = str(payload.get("role", "")).lower()
     fw_name = str(payload.get("fw_name", "")).lower()
+    link_topology = str(payload.get("link_topology", "")).strip().lower()
+
+    is_peer_local = (
+        link_topology == "peer_local"
+        or role in ("wifi_csi_peer_tx", "wifi_csi_peer_rx")
+        or fw_name.startswith("11_peer_local")
+    )
+    if is_peer_local:
+        # Dedicated ESP-NOW peer_local links generate their own 25 Hz HT20 beacons;
+        # mark paused/offline in the UDP prober so we never waste Wi-Fi airtime probing them.
+        return CsiTarget(
+            location=location,
+            device_id=device_id,
+            ip=str(payload.get("ip", "")).strip(),
+            udp_port=DEFAULT_UDP_PORT,
+            online=False,
+            chip=str(payload.get("chip", "UNKNOWN")),
+            channel=0,
+        )
 
     is_csi_node = (
         role == "wifi_csi"

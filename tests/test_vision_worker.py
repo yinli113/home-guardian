@@ -11,7 +11,15 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from PIL import Image
+import tempfile
 
+from vision.enroll_owner import is_real_clap_payload
+from vision.face_identity import (
+    FaceObservation,
+    OwnerProfile,
+    assign_person_identities,
+    summarize_identities,
+)
 from vision.yolo_worker import (
     DetectionItem,
     TriggerGate,
@@ -208,6 +216,119 @@ class TestVisionWorkerLogic(unittest.TestCase):
         self.assertEqual(apply_rotation(img, 180).size, (6, 4))
         with self.assertRaises(ValueError):
             apply_rotation(img, 45)
+
+    def test_multi_person_3plus_owner_vs_guest_and_back_turned_honesty(self) -> None:
+        # Scenario A: 4 people in one frame (2 above threshold, 1 non-owner face, 1 back turned)
+        # -> ONLY highest similarity gets "you"; runner-up, non-owner, and back-turned all get "guest"!
+        obs = [
+            FaceObservation(face_detected=True, owner_similarity=0.41),   # runner-up -> guest
+            FaceObservation(face_detected=True, owner_similarity=0.72),   # best match -> you
+            FaceObservation(face_detected=True, owner_similarity=0.14),   # guest face -> guest
+            FaceObservation(face_detected=False, owner_similarity=None),  # back turned while you present -> guest
+        ]
+        res = assign_person_identities(obs, owner_enrolled=True, owner_threshold=0.38)
+        self.assertEqual([r.identity for r in res], ["guest", "you", "guest", "guest"])
+        self.assertEqual(res[1].identity_reason, "face_match")
+        self.assertEqual(res[3].identity_reason, "other_person_while_owner_present")
+
+        summary = summarize_identities(res, identity_enabled=True)
+        self.assertTrue(summary["owner_detected"])
+        self.assertEqual(summary["guest_count"], 3)
+        self.assertEqual(summary["unverified_person_count"], 0)
+        self.assertEqual(summary["min_guests_implied"], 3)
+        self.assertAlmostEqual(summary["owner_max_similarity"], 0.72)
+
+        # Scenario B: 3 people all facing away (owner NOT confirmed) -> stay "unverified", min_guests_implied=2
+        obs_away = [
+            FaceObservation(face_detected=False),
+            FaceObservation(face_detected=False),
+            FaceObservation(face_detected=False),
+        ]
+        res_away = assign_person_identities(obs_away, owner_enrolled=True, owner_threshold=0.38)
+        self.assertEqual([r.identity for r in res_away], ["unverified", "unverified", "unverified"])
+        sum_away = summarize_identities(res_away, identity_enabled=True)
+        self.assertFalse(sum_away["owner_detected"])
+        self.assertEqual(sum_away["guest_count"], 0)
+        self.assertEqual(sum_away["unverified_person_count"], 3)
+        self.assertEqual(sum_away["min_guests_implied"], 2)
+
+        # Scenario C: No owner enrolled yet -> all "unverified" with no_owner_profile
+        res_none = assign_person_identities(
+            [FaceObservation(face_detected=True, owner_similarity=0.9)],
+            owner_enrolled=False,
+        )
+        self.assertEqual(res_none[0].identity, "unverified")
+        self.assertEqual(res_none[0].identity_reason, "no_owner_profile")
+
+    def test_owner_profile_roundtrip_and_3person_vision_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            prof_path = pathlib.Path(tmp) / "owner_profile.json"
+            prof = OwnerProfile.from_embeddings(
+                [[3.0, 4.0, 0.0], [1.0, 0.0, 0.0]],
+                cosine_threshold=0.38,
+            )
+            prof.save(prof_path)
+            loaded = OwnerProfile.load(prof_path)
+            self.assertEqual(loaded.label, "you")
+            self.assertEqual(loaded.sample_count, 2)
+            # Cosine similarity with identical direction [6, 8, 0] is ~1.0; orthogonal [0, 0, 1] is 0.0
+            self.assertAlmostEqual(loaded.max_cosine_similarity([6.0, 8.0, 0.0]), 1.0, places=4)
+            self.assertAlmostEqual(loaded.max_cosine_similarity([0.0, 0.0, 1.0]), 0.0, places=4)
+
+        trigger = TriggerRequest(
+            location="livingroom",
+            source_device="sensor01",
+            event="PIR_MOTION_START",
+            trigger_ts="2027-01-01T03:00:00Z",
+        )
+        dets = [
+            DetectionItem("person", 0, 0.91, 0.25, 0.55, 0.22, 0.65, "you", "face_match", True, 0.68),
+            DetectionItem("person", 0, 0.85, 0.52, 0.56, 0.21, 0.62, "guest", "face_non_owner", True, 0.12),
+            DetectionItem(
+                "person",
+                0,
+                0.79,
+                0.80,
+                0.58,
+                0.20,
+                0.60,
+                "guest",
+                "other_person_while_owner_present",
+                False,
+                None,
+            ),
+        ]
+        payload = build_vision_payload(
+            device_id="cam01",
+            location="livingroom",
+            sequence_id=7,
+            trigger=trigger,
+            camera_sensor="GC0308",
+            image_size=(480, 640),
+            jpeg_bytes=21000,
+            camera_capture_ms=265,
+            http_fetch_ms=310.0,
+            inference_ms=34.0,
+            total_latency_ms=350.0,
+            model_name="yolo11n.pt",
+            device_backend="mps",
+            conf_threshold=0.35,
+            detections=dets,
+            identity_enabled=True,
+        )
+        self.assertEqual(payload["person_count"], 3)
+        self.assertTrue(payload["owner_detected"])
+        self.assertEqual(payload["guest_count"], 2)
+        self.assertEqual(payload["unverified_person_count"], 0)
+        self.assertEqual(payload["person_identities"], ["you", "guest", "guest"])
+        self.assertEqual(payload["detections"][0]["identity"], "you")
+        self.assertEqual(payload["detections"][1]["identity"], "guest")
+
+    def test_hands_free_clap_payload_filter(self) -> None:
+        self.assertTrue(is_real_clap_payload({"state": "MONITORING", "sound_level_raw": 140}))
+        self.assertFalse(is_real_clap_payload({"state": "MONITORING", "sound_level_raw": 12}))
+        self.assertFalse(is_real_clap_payload({"state": "WARMUP", "sound_level_raw": 400}))
+        self.assertFalse(is_real_clap_payload({"state": "MONITORING", "sound_level_raw": None}))
 
 
 if __name__ == "__main__":
