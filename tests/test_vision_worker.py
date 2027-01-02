@@ -330,6 +330,43 @@ class TestVisionWorkerLogic(unittest.TestCase):
         self.assertFalse(is_real_clap_payload({"state": "WARMUP", "sound_level_raw": 400}))
         self.assertFalse(is_real_clap_payload({"state": "MONITORING", "sound_level_raw": None}))
 
+    def test_three_band_identity_guard_prevents_false_guest_on_borderline_or_blurry_faces(self) -> None:
+        # Borderline angled/dim owner (sim=0.31 in [0.18, 0.38)) -> unverified, NOT guest
+        res_borderline = assign_person_identities(
+            [FaceObservation(face_detected=True, owner_similarity=0.31, face_score=0.88)],
+            owner_enrolled=True,
+            owner_threshold=0.38,
+        )
+        self.assertEqual(res_borderline[0].identity, "unverified")
+        self.assertEqual(res_borderline[0].identity_reason, "ambiguous_face_match")
+
+        # Blurry / motion-smeared solo face (face_score=0.65 < 0.75) -> unverified, NOT guest
+        res_blurry = assign_person_identities(
+            [FaceObservation(face_detected=True, owner_similarity=0.10, face_score=0.65)],
+            owner_enrolled=True,
+            owner_threshold=0.38,
+        )
+        self.assertEqual(res_blurry[0].identity, "unverified")
+        self.assertEqual(res_blurry[0].identity_reason, "low_quality_face")
+
+        # Clear frontal stranger (face_score=0.88 >= 0.75 and sim=0.09 < 0.18) -> guest
+        res_guest = assign_person_identities(
+            [FaceObservation(face_detected=True, owner_similarity=0.09, face_score=0.88)],
+            owner_enrolled=True,
+            owner_threshold=0.38,
+        )
+        self.assertEqual(res_guest[0].identity, "guest")
+        self.assertEqual(res_guest[0].identity_reason, "face_non_owner")
+
+        # Clear frontal owner match (sim=0.52 >= 0.38) -> you
+        res_you = assign_person_identities(
+            [FaceObservation(face_detected=True, owner_similarity=0.52, face_score=0.88)],
+            owner_enrolled=True,
+            owner_threshold=0.38,
+        )
+        self.assertEqual(res_you[0].identity, "you")
+        self.assertEqual(res_you[0].identity_reason, "face_match")
+
 
 if __name__ == "__main__":
     unittest.main()

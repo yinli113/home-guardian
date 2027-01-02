@@ -254,6 +254,7 @@ def run_enroll(
     output_path: pathlib.Path,
     cosine_threshold: float,
     min_face_score: float,
+    append_existing: bool = False,
     speak: bool = False,
 ) -> int:
     matcher = OpenCvFaceIdentityMatcher(owner_profile=None, auto_download=True)
@@ -327,24 +328,33 @@ def run_enroll(
         speak_cue("Enrollment did not get enough clear faces. Please try again in good light.", enabled=speak)
         return 1
 
+    combined_embeddings: list[np.ndarray] = []
+    prior_count = 0
+    if append_existing and output_path.exists():
+        existing_profile = OwnerProfile.load(output_path)
+        combined_embeddings.extend([np.asarray(e, dtype=np.float32) for e in existing_profile.embeddings])
+        prior_count = len(combined_embeddings)
+    combined_embeddings.extend(embeddings)
+
     # Self-consistency diagnostic across enrolled samples
     sims = [
-        float(np.dot(embeddings[i], embeddings[j]))
-        for i in range(len(embeddings))
-        for j in range(i + 1, len(embeddings))
+        float(np.dot(combined_embeddings[i], combined_embeddings[j]))
+        for i in range(len(combined_embeddings))
+        for j in range(i + 1, len(combined_embeddings))
     ]
     min_self = min(sims) if sims else 1.0
     med_self = float(np.median(sims)) if sims else 1.0
 
     profile = OwnerProfile.from_embeddings(
-        embeddings,
+        combined_embeddings,
         label="you",
         model="sface_2021dec",
         cosine_threshold=cosine_threshold,
     )
     saved = profile.save(output_path)
+    mode_msg = f"appended {len(embeddings)} to {prior_count} prior -> " if prior_count > 0 else ""
     print(
-        f"\n[ENROLL] Saved {profile.sample_count} numeric 128-D embeddings -> {saved} (gitignored)\n"
+        f"\n[ENROLL] Saved {mode_msg}{profile.sample_count} numeric 128-D embeddings -> {saved} (gitignored)\n"
         f"         Self-similarity across your samples: median={med_self:.3f}, min={min_self:.3f} "
         f"(owner threshold={cosine_threshold:.2f})",
         flush=True,
@@ -467,6 +477,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--sensor-id", default="sensor01", help="Multisensor device_id for --wait-clap (default: sensor01)")
     parser.add_argument("--clap-threshold", type=int, default=80, help="Minimum sound_level_raw for --wait-clap (default: 80)")
     parser.add_argument("--clap-timeout", type=float, default=90.0, help="Seconds to wait for clap (default: 90)")
+    parser.add_argument(
+        "--append",
+        action="store_true",
+        help="Append new multi-day/lighting embeddings to existing owner_profile.json instead of overwriting",
+    )
     parser.add_argument("--delay", type=float, default=0.0, help="Optional countdown seconds before capture")
     parser.add_argument("--speak", action="store_true", help="Speak hands-free prompts aloud using macOS 'say'")
     return parser.parse_args(argv)
@@ -558,6 +573,7 @@ def main(argv: list[str] | None = None) -> int:
         output_path=args.output,
         cosine_threshold=args.threshold,
         min_face_score=args.min_face_score,
+        append_existing=args.append,
         speak=args.speak,
     )
     if rc == 0 and args.verify_after:

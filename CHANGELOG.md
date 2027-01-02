@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-02
+
+### Added
+- `ml/features.py`: strictly causal `1 s / 3 s / 5 s` trailing sliding-window multimodal feature pipeline reading DuckDB Silver streams (`sensor01`, 4 Hz `peer_local` `csi01`, and optional `cam01`), using cross-day baseline-relative z-scores/ratios/spans (avoiding raw absolute RSSI/lux), explicit ultrasonic missingness rates, and programmatic modality masks (`full_multimodal`, `camera_free` with zero `cam_*` columns, `sensor01_only`, `csi_only`, `vision_only`).
+- `ml/train_eval.py`: leak-free Leave-One-Session-Out (`LeaveOneGroupOut` on `session_id` with session-disjoint & `> 5 s` temporal boundary verification and in-fold `Pipeline` preprocessing) benchmark comparing `phase6_rules` (`fused_rule_baseline`) against joint ML (`logreg_l2`, `rf_shallow`, `hgb_reg`) and physics-constrained room-factored ML (`factored_logreg`, `factored_rf`), with `--write-duckdb` persisting 7 Gold tables (`gold.ml_eval_summary`, `gold.ml_eval_by_session`, `gold.ml_eval_by_scenario`, `gold.ml_eval_by_lighting`, `gold.ml_confusion_matrix`, `gold.ml_feature_importance`, `gold.ml_failure_cases`).
+- `tests/test_ml_pipeline.py`: 6 unit tests verifying strict zero-future-leakage causality, camera-free feature isolation, session/temporal leakage guards, synthetic LOSO corridor recovery, DuckDB Gold persistence, and Streamlit Tab 8 syntax/hooks (`47/47` repo unit tests passing).
+
+### Changed
+- `requirements.txt`: added `scikit-learn>=1.6.0` (installed `scikit-learn 1.10.0`, `scipy 1.18.1`, `joblib 1.6.0` in `.venv`).
+- `dashboard/phase3_streamlit.py`: added Tab 8 (`8. Phase 7 ML & Camera-Free`) surfacing Rules-vs-ML KPIs, camera-free ablation charts, interactive 3×3 confusion matrix heatmap, held-out permutation feature importance, per-session/lighting slices, failure-case audit, and one-click re-run button; upgraded Tab 6 Plotly Fresnel map to auto-detect `peer_local` and draw the true `csi02 (Bathroom PEER TX) → csi01 (Bedroom PEER RX)` link with `PEER TX` badge instead of stale Phase 5 router triangles.
+- `vision/face_identity.py`, `vision/enroll_owner.py` & `tests/test_vision_worker.py`: upgraded identity assignment to a 3-band honesty rule (`>= 0.38` → `"you"`, `0.18–0.38` or blurry `face_score < 0.75` → `"unverified"`, clear frontal `< 0.18` or concurrent 2nd person → `"guest"`) preventing false `"guest"` alerts on side-profile/lighting-shifted VGA frames, and added `--append` multi-day enrollment mode (`48/48` repo unit tests passing).
+- `PROJECT_STATUS.md`: updated with Phase 7 completion, 3-session cross-day real-data metrics, honest failure audit, and Phase 8 roadmap (RuView-inspired raw 25 Hz `ADR-018` CSI + elderly fall prototype).
+
+### Verified (Hardware Data)
+- **Phase 7 Cross-Day Ground Truth & Leak-Free LOSO Benchmark (`2027-01-02`):**
+  - Collected 2 additional shuffled-order cross-day 4-board walk-test sessions (`walk_20270102_104419` `LIT ~309–337 lux` `85 s`; `walk_20270102_111137` curtained `DIM ~7.5–10.0 lux` `86 s`), bringing `database/home_guardian.duckdb` to **`67,985`** Bronze rows (`0` malformed), **`16`** labeled intervals across **3 sessions / 2 days (`279 s`)**, and **`329,173`** real 52-subcarrier LLTF CSI frames (`133,146` `peer_local` + `196,027` `router_anchored`, `0` dropped).
+  - Out-of-fold 3-fold LOSO results across all `279 s`: **`factored_logreg` (`camera_free`, zero camera)** beat `phase6_rules` on Occ F1 (**`76.2%`** vs. `62.3%`), Room Acc (**`62.4%`** vs. `46.0%`), Room Macro-F1 (**`56.0%`** vs. `45.1%`), and `BED_BATH_CORRIDOR` (**`59.6%`** vs. `11.5%`, `0/52` cross-room misclassifications), while matching/beating `full_multimodal` (`60.2%` Room Acc / `54.8%` Macro-F1 — **zero Camera-Free Privacy Tax**); `rf_shallow` (`camera_free`) reached **`83.1%`** Occ F1 and **`63.5%`** on `BED_BATH_CORRIDOR`.
+  - Documented two honest limitations: movable-board cross-day RF noise shift elevated ML FPR (`43.4–45.3%` vs. rules `7.5%`, concentrated on held-out Day 1 vs. `0.0%` FPR on Day 2 Session 2), and `LIVING_STATIONARY` (`28.8%` ML, `36/52 s` missed) confirmed the physical sensor ceiling motivating future mmWave radar.
+
 ## [0.6.0] - 2027-01-01
 
 ### Added

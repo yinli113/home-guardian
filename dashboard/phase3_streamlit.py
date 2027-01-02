@@ -125,12 +125,20 @@ def _build_fresnel_room_map(
         "NO_CSI_FRAMES": ("#94a3b8", "rgba(148, 163, 184, 0.10)", 0.40, "NO RF FRAMES"),
     }
 
+    bed_rec = csi_by_loc.get("bedroom")
+    is_peer_local = bool(bed_rec and str(bed_rec.get("link_topology", "")).strip().lower() == "peer_local")
+
     # Draw room boxes
     for loc, box in rooms.items():
         if loc == "livingroom":
             is_active = latest_living_state not in ("QUIET", "UNKNOWN")
             border = "#f97316" if is_active else "#475569"
             fill = "rgba(249, 115, 22, 0.10)" if is_active else "rgba(148, 163, 184, 0.06)"
+        elif is_peer_local and loc in ("bedroom", "bathroom"):
+            # Under peer_local, csi02 (Bathroom TX) -> csi01 (Bedroom RX) spans both rooms across the hallway
+            tag = str(bed_rec.get("csi_geometry_tag", "NO_CSI_FRAMES")) if bed_rec else "NO_CSI_FRAMES"
+            border, _efill, _, _ = geom_styles.get(tag, geom_styles["NO_CSI_FRAMES"])
+            fill = "rgba(148, 163, 184, 0.06)" if tag in ("QUIET", "NO_CSI_FRAMES") else _efill
         else:
             rec = csi_by_loc.get(loc)
             tag = str(rec.get("csi_geometry_tag", "NO_CSI_FRAMES")) if rec else "NO_CSI_FRAMES"
@@ -157,18 +165,15 @@ def _build_fresnel_room_map(
 
     # Router TX anchor coordinates (centered cleanly below Living Room header)
     rx_tx = (7.0, 5.95)
+    bed_xy = (2.1, 1.85)
+    bath_xy = (11.9, 1.85)
 
-    # Draw Fresnel links for Bedroom (csi01) & Bathroom (csi02)
-    link_specs = [
-        ("bedroom", "csi01", (2.1, 1.85)),
-        ("bathroom", "csi02", (11.9, 1.85)),
-    ]
-    for loc, dev, (nx, ny) in link_specs:
-        rec = csi_by_loc.get(loc)
-        tag = str(rec.get("csi_geometry_tag", "NO_CSI_FRAMES")) if rec else "NO_CSI_FRAMES"
+    if is_peer_local:
+        # Dedicated peer_local ESP-NOW link: csi02 (Bathroom PEER TX) -> csi01 (Bedroom PEER RX)
+        tag = str(bed_rec.get("csi_geometry_tag", "NO_CSI_FRAMES")) if bed_rec else "NO_CSI_FRAMES"
         line_color, fill_color, minor_r, pretty_tag = geom_styles.get(tag, geom_styles["NO_CSI_FRAMES"])
 
-        ex, ey = _fresnel_ellipse_xy(rx_tx[0], rx_tx[1], nx, ny, minor_radius=minor_r)
+        ex, ey = _fresnel_ellipse_xy(bath_xy[0], bath_xy[1], bed_xy[0], bed_xy[1], minor_radius=minor_r)
         fig.add_trace(
             go.Scatter(
                 x=ex,
@@ -176,108 +181,256 @@ def _build_fresnel_room_map(
                 mode="lines",
                 fill="toself",
                 fillcolor=fill_color,
-                line=dict(color=line_color, width=2.2, dash="dot" if tag == "NO_CSI_FRAMES" else "solid"),
-                name=f"Link: Router → {dev} ({loc})",
+                line=dict(color=line_color, width=2.4, dash="dot" if tag == "NO_CSI_FRAMES" else "solid"),
+                name="Peer-Local Link: csi02 (TX) → csi01 (RX)",
                 hoverinfo="skip",
                 showlegend=False,
             )
         )
-        # Direct LOS centerline
         fig.add_trace(
             go.Scatter(
-                x=[rx_tx[0], nx],
-                y=[rx_tx[1], ny],
+                x=[bath_xy[0], bed_xy[0]],
+                y=[bath_xy[1], bed_xy[1]],
                 mode="lines",
-                line=dict(color=line_color, width=2.6 if tag == "DIRECT_LOS_CROSSING" else 1.3, dash="dash"),
+                line=dict(color=line_color, width=2.8 if tag == "DIRECT_LOS_CROSSING" else 1.5, dash="dash"),
                 hoverinfo="skip",
                 showlegend=False,
             )
         )
 
-        # Activity callout placed inside open room interior (never overlapping titles or nodes)
-        if rec and tag in ("DIRECT_LOS_CROSSING", "OFF_AXIS_MULTIPATH", "STATIONARY_PRESENCE"):
-            iz = rec.get("instant_z") or 0.0
-            sz = rec.get("static_z") or 0.0
-            intensity = max(float(iz), float(sz), 2.0)
+        # Mid-hallway link status callout
+        iz = bed_rec.get("instant_z") if bed_rec else None
+        sz = bed_rec.get("static_z") if bed_rec else None
+        if bed_rec and tag in ("DIRECT_LOS_CROSSING", "OFF_AXIS_MULTIPATH", "STATIONARY_PRESENCE"):
+            intensity = max(float(iz or 0.0), float(sz or 0.0), 2.0)
             blob_size = min(58, max(28, int(20 + intensity * 3.0)))
-            bx = 4.95 if loc == "bedroom" else 9.05
-            by = 2.55 if tag == "DIRECT_LOS_CROSSING" else 2.20
             fig.add_trace(
                 go.Scatter(
-                    x=[bx],
-                    y=[by],
+                    x=[7.0],
+                    y=[2.55],
                     mode="markers",
-                    marker=dict(size=blob_size, color=line_color, opacity=0.42, line=dict(color="#ffffff", width=1.5)),
+                    marker=dict(size=blob_size, color=line_color, opacity=0.45, line=dict(color="#ffffff", width=1.5)),
                     hovertext=(
-                        f"{dev} ({loc}) | {pretty_tag}<br>"
-                        f"instant_z={rec.get('instant_z')} | static_z={rec.get('static_z')}<br>"
-                        f"RSSI={rec.get('rssi_dbm')} dBm (dev={rec.get('rssi_dev_db')} dB)"
+                        f"peer_local (csi02 TX → csi01 RX) | {pretty_tag}<br>"
+                        f"instant_z={iz} | static_z={sz}<br>"
+                        f"RSSI={bed_rec.get('rssi_dbm')} dBm (dev={bed_rec.get('rssi_dev_db')} dB)"
                     ),
                     hoverinfo="text",
                     showlegend=False,
                 )
             )
-            fig.add_annotation(
-                x=bx,
-                y=by,
-                text=f"<b>{pretty_tag}</b><br>z={intensity:.1f}",
-                showarrow=False,
-                font=dict(size=11, color="#ffffff"),
-                bgcolor="rgba(15, 23, 42, 0.78)",
-                bordercolor=line_color,
-                borderwidth=1,
-                borderpad=4,
-            )
-
-        # Node marker + non-overlapping stats card directly below diamond
-        lwt = status_by_dev.get(dev, "NO LWT")
-        if rec:
-            hover = (
-                f"<b>{dev} ({loc})</b><br>"
-                f"Status: {lwt} | State: {pretty_tag}<br>"
-                f"instant_z: {rec.get('instant_z')} | static_z: {rec.get('static_z')}<br>"
-                f"RSSI: {rec.get('rssi_dbm')} dBm (dev {rec.get('rssi_dev_db')} dB)<br>"
-                f"Frames/250ms: {rec.get('csi_frames')} | sub_std: {rec.get('subcarrier_std')}<br>"
-                f"Last TS: {rec.get('event_ts')}"
-            )
-            label_txt = (
-                f"<b>{dev}</b> [{lwt}]<br>"
-                f"{pretty_tag}<br>"
-                f"RSSI {rec.get('rssi_dbm')} dBm · z={rec.get('instant_z')}"
-            )
+            mid_label = f"<b>PEER-LOCAL: {pretty_tag}</b><br>z={intensity:.1f}"
         else:
-            hover = f"<b>{dev} ({loc})</b><br>Status: {lwt}<br>Waiting for live CSI packets..."
-            label_txt = f"<b>{dev}</b> [{lwt}]<br>Waiting for CSI..."
+            mid_label = f"<b>PEER-LOCAL LINK (csi02 TX → csi01 RX)</b><br>{pretty_tag} · 0% Living Room Bleed"
+        fig.add_annotation(
+            x=7.0,
+            y=2.55,
+            text=mid_label,
+            showarrow=False,
+            font=dict(size=11, color="#ffffff"),
+            bgcolor="rgba(15, 23, 42, 0.80)",
+            bordercolor=line_color,
+            borderwidth=1,
+            borderpad=4,
+        )
 
+        # csi01 (Bedroom PEER RX)
+        bed_lwt = status_by_dev.get("csi01", "NO LWT")
+        bed_hover = (
+            f"<b>csi01 (bedroom · PEER RX)</b><br>"
+            f"Topology: peer_local | Status: {bed_lwt} | State: {pretty_tag}<br>"
+            f"instant_z: {iz} | static_z: {sz}<br>"
+            f"RSSI: {bed_rec.get('rssi_dbm')} dBm (dev {bed_rec.get('rssi_dev_db')} dB)<br>"
+            f"Frames/250ms: {bed_rec.get('csi_frames')} | sub_std: {bed_rec.get('subcarrier_std')}<br>"
+            f"Last TS: {bed_rec.get('event_ts')}"
+        )
+        bed_label = (
+            f"<b>csi01 (PEER RX)</b> [{bed_lwt}]<br>"
+            f"{pretty_tag}<br>"
+            f"RSSI {bed_rec.get('rssi_dbm')} dBm · z={iz}"
+        )
         fig.add_trace(
             go.Scatter(
-                x=[nx],
-                y=[ny],
+                x=[bed_xy[0]],
+                y=[bed_xy[1]],
                 mode="markers",
                 marker=dict(size=18, color=line_color, symbol="diamond", line=dict(color="#ffffff", width=1.6)),
-                hovertext=hover,
+                hovertext=bed_hover,
                 hoverinfo="text",
                 showlegend=False,
             )
         )
         fig.add_annotation(
-            x=nx,
-            y=ny - 0.85,
-            text=label_txt,
+            x=bed_xy[0],
+            y=bed_xy[1] - 0.85,
+            text=bed_label,
             showarrow=False,
             font=dict(size=11, color="#f8fafc"),
             bgcolor="rgba(15, 23, 42, 0.72)",
             borderpad=4,
         )
 
-    # Router TX Anchor + Living Room Nodes (widely spaced, zero text overlap)
+        # csi02 (Bathroom PEER TX) — transmits 25 Hz ESP-NOW beacons, does not publish /csi
+        bath_lwt = status_by_dev.get("csi02", "NO LWT")
+        bath_hover = (
+            f"<b>csi02 (bathroom · PEER TX)</b><br>"
+            f"Topology: peer_local | Status: {bath_lwt}<br>"
+            f"Role: 25 Hz HT20 MCS0 ESP-NOW Beacon Transmitter → csi01<br>"
+            f"Note: Corridor/hallway CSI readings are published by csi01 (bedroom/csi01)."
+        )
+        bath_label = (
+            f"<b>csi02 (PEER TX)</b> [{bath_lwt}]<br>"
+            f"25 Hz ESP-NOW Beacon → csi01<br>"
+            f"(CSI logged on bedroom/csi01)"
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=[bath_xy[0]],
+                y=[bath_xy[1]],
+                mode="markers",
+                marker=dict(size=18, color="#38bdf8", symbol="triangle-left", line=dict(color="#ffffff", width=1.6)),
+                hovertext=bath_hover,
+                hoverinfo="text",
+                showlegend=False,
+            )
+        )
+        fig.add_annotation(
+            x=bath_xy[0],
+            y=bath_xy[1] - 0.85,
+            text=bath_label,
+            showarrow=False,
+            font=dict(size=11, color="#f8fafc"),
+            bgcolor="rgba(15, 23, 42, 0.72)",
+            borderpad=4,
+        )
+    else:
+        # Phase 5 router_anchored fallback: draw dual Router -> csi01 & Router -> csi02 beams
+        link_specs = [
+            ("bedroom", "csi01", bed_xy),
+            ("bathroom", "csi02", bath_xy),
+        ]
+        for loc, dev, (nx, ny) in link_specs:
+            rec = csi_by_loc.get(loc)
+            tag = str(rec.get("csi_geometry_tag", "NO_CSI_FRAMES")) if rec else "NO_CSI_FRAMES"
+            line_color, fill_color, minor_r, pretty_tag = geom_styles.get(tag, geom_styles["NO_CSI_FRAMES"])
+
+            ex, ey = _fresnel_ellipse_xy(rx_tx[0], rx_tx[1], nx, ny, minor_radius=minor_r)
+            fig.add_trace(
+                go.Scatter(
+                    x=ex,
+                    y=ey,
+                    mode="lines",
+                    fill="toself",
+                    fillcolor=fill_color,
+                    line=dict(color=line_color, width=2.2, dash="dot" if tag == "NO_CSI_FRAMES" else "solid"),
+                    name=f"Link: Router → {dev} ({loc})",
+                    hoverinfo="skip",
+                    showlegend=False,
+                )
+            )
+            fig.add_trace(
+                go.Scatter(
+                    x=[rx_tx[0], nx],
+                    y=[rx_tx[1], ny],
+                    mode="lines",
+                    line=dict(color=line_color, width=2.6 if tag == "DIRECT_LOS_CROSSING" else 1.3, dash="dash"),
+                    hoverinfo="skip",
+                    showlegend=False,
+                )
+            )
+
+            if rec and tag in ("DIRECT_LOS_CROSSING", "OFF_AXIS_MULTIPATH", "STATIONARY_PRESENCE"):
+                iz = rec.get("instant_z") or 0.0
+                sz = rec.get("static_z") or 0.0
+                intensity = max(float(iz), float(sz), 2.0)
+                blob_size = min(58, max(28, int(20 + intensity * 3.0)))
+                bx = 4.95 if loc == "bedroom" else 9.05
+                by = 2.55 if tag == "DIRECT_LOS_CROSSING" else 2.20
+                fig.add_trace(
+                    go.Scatter(
+                        x=[bx],
+                        y=[by],
+                        mode="markers",
+                        marker=dict(size=blob_size, color=line_color, opacity=0.42, line=dict(color="#ffffff", width=1.5)),
+                        hovertext=(
+                            f"{dev} ({loc}) | {pretty_tag}<br>"
+                            f"instant_z={rec.get('instant_z')} | static_z={rec.get('static_z')}<br>"
+                            f"RSSI={rec.get('rssi_dbm')} dBm (dev={rec.get('rssi_dev_db')} dB)"
+                        ),
+                        hoverinfo="text",
+                        showlegend=False,
+                    )
+                )
+                fig.add_annotation(
+                    x=bx,
+                    y=by,
+                    text=f"<b>{pretty_tag}</b><br>z={intensity:.1f}",
+                    showarrow=False,
+                    font=dict(size=11, color="#ffffff"),
+                    bgcolor="rgba(15, 23, 42, 0.78)",
+                    bordercolor=line_color,
+                    borderwidth=1,
+                    borderpad=4,
+                )
+
+            lwt = status_by_dev.get(dev, "NO LWT")
+            if rec:
+                hover = (
+                    f"<b>{dev} ({loc})</b><br>"
+                    f"Status: {lwt} | State: {pretty_tag}<br>"
+                    f"instant_z: {rec.get('instant_z')} | static_z: {rec.get('static_z')}<br>"
+                    f"RSSI: {rec.get('rssi_dbm')} dBm (dev {rec.get('rssi_dev_db')} dB)<br>"
+                    f"Frames/250ms: {rec.get('csi_frames')} | sub_std: {rec.get('subcarrier_std')}<br>"
+                    f"Last TS: {rec.get('event_ts')}"
+                )
+                label_txt = (
+                    f"<b>{dev}</b> [{lwt}]<br>"
+                    f"{pretty_tag}<br>"
+                    f"RSSI {rec.get('rssi_dbm')} dBm · z={rec.get('instant_z')}"
+                )
+            else:
+                hover = f"<b>{dev} ({loc})</b><br>Status: {lwt}<br>Waiting for live CSI packets..."
+                label_txt = f"<b>{dev}</b> [{lwt}]<br>Waiting for CSI..."
+
+            fig.add_trace(
+                go.Scatter(
+                    x=[nx],
+                    y=[ny],
+                    mode="markers",
+                    marker=dict(size=18, color=line_color, symbol="diamond", line=dict(color="#ffffff", width=1.6)),
+                    hovertext=hover,
+                    hoverinfo="text",
+                    showlegend=False,
+                )
+            )
+            fig.add_annotation(
+                x=nx,
+                y=ny - 0.85,
+                text=label_txt,
+                showarrow=False,
+                font=dict(size=11, color="#f8fafc"),
+                bgcolor="rgba(15, 23, 42, 0.72)",
+                borderpad=4,
+            )
+
+    # Router Anchor + Living Room Nodes (widely spaced, zero text overlap)
+    router_hover = (
+        "Home 2.4 GHz Router (LAN MQTT only — not part of peer_local CSI beam)"
+        if is_peer_local
+        else "Home 2.4 GHz Router (Shared TX Anchor for Link 1 & Link 2)"
+    )
+    router_lbl = (
+        "<b>2.4 GHz Wi-Fi Router</b> (LAN only)"
+        if is_peer_local
+        else "<b>2.4 GHz Wi-Fi Router</b> (TX Anchor)"
+    )
     fig.add_trace(
         go.Scatter(
             x=[rx_tx[0]],
             y=[rx_tx[1]],
             mode="markers",
-            marker=dict(size=22, color="#3b82f6", symbol="star", line=dict(color="#ffffff", width=1.5)),
-            hovertext="Home 2.4 GHz Router (Shared TX Anchor for Link 1 & Link 2)",
+            marker=dict(size=20 if is_peer_local else 22, color="#64748b" if is_peer_local else "#3b82f6", symbol="star", line=dict(color="#ffffff", width=1.5)),
+            hovertext=router_hover,
             hoverinfo="text",
             showlegend=False,
         )
@@ -285,7 +438,7 @@ def _build_fresnel_room_map(
     fig.add_annotation(
         x=rx_tx[0],
         y=rx_tx[1] + 0.52,
-        text="<b>2.4 GHz Wi-Fi Router</b> (TX Anchor)",
+        text=router_lbl,
         showarrow=False,
         font=dict(size=11, color="#93c5fd"),
     )
@@ -461,7 +614,7 @@ def main() -> None:
     k5.metric("False SOUND_DO Filtered", f"{int(counts_df['false_sound_events'].iloc[0]):,}")
     k6.metric("Ultrasonic Spikes Cleaned", f"{int(counts_df['spikes_removed'].iloc[0]):,}")
 
-    tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(
+    tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs(
         [
             "1. Occupancy & Telemetry",
             "2. Zone Transitions (Where?)",
@@ -470,6 +623,7 @@ def main() -> None:
             "5. Vision Verification (YOLO)",
             "6. Wi-Fi CSI Room Map",
             "7. Sensor Fusion & Ablation",
+            "8. Phase 7 ML & Camera-Free",
         ]
     )
 
@@ -1008,7 +1162,7 @@ def main() -> None:
                 FROM silver.csi_readings
             )
             SELECT
-                location, device_id, event_ts, csi_frames, instant_delta, instant_z,
+                location, device_id, link_topology, event_ts, csi_frames, instant_delta, instant_z,
                 static_delta, static_z, rssi_dbm, rssi_dev_db, subcarrier_std, csi_geometry_tag
             FROM ranked
             WHERE rn = 1
@@ -1040,6 +1194,18 @@ def main() -> None:
             """,
         )
         latest_lr_state = str(latest_lr_row["room_status"].iloc[0]) if not latest_lr_row.empty else "QUIET"
+
+        if (
+            not latest_csi_df.empty
+            and "link_topology" in latest_csi_df.columns
+            and (latest_csi_df["link_topology"].str.lower() == "peer_local").any()
+        ):
+            st.info(
+                "**Active Topology: `peer_local` (`csi02` Bathroom PEER TX → `csi01` Bedroom PEER RX).** "
+                "`csi02` transmits 25 Hz ESP-NOW beacons and does not publish `/csi` rows; all Bathroom ↔ Bedroom "
+                "hallway activity is recorded under `bedroom / csi01` (with 0% Living Room bleed). Historical "
+                "`bathroom / csi02` rows in DuckDB are from Phase 5 (`router_anchored`)."
+            )
 
         st.plotly_chart(
             _build_fresnel_room_map(latest_csi_df, latest_all_status, latest_lr_state),
@@ -1169,23 +1335,43 @@ def main() -> None:
                 fig_csi.update_layout(height=700, margin=dict(l=20, r=20, t=40, b=20), hovermode="x unified")
                 st.plotly_chart(fig_csi, use_container_width=True)
 
-            # Whole-home room presence timeline + per-link 1m summary
+            # Whole-home room presence timeline + per-link 1m summary (kept strictly in sync)
+            rollup_scope = st.radio(
+                "1-Minute Rollup Scope",
+                options=[
+                    "All History (incl. Phase 5 router_anchored bathroom)",
+                    "Active peer_local Window Only (csi02 TX → csi01 RX)",
+                ],
+                index=0,
+                horizontal=True,
+            )
+            if rollup_scope.startswith("Active peer_local"):
+                scope_filter = (
+                    "WHERE window_start >= COALESCE("
+                    "(SELECT MIN(date_trunc('minute', event_ts)) FROM silver.csi_readings WHERE link_topology = 'peer_local'), "
+                    "TIMESTAMP '1970-01-01')"
+                )
+            else:
+                scope_filter = ""
+
             room_df = query_df(
                 db_path,
-                """
+                f"""
                 SELECT *
                 FROM gold.room_presence_1m
+                {scope_filter}
                 ORDER BY window_start DESC, location
-                LIMIT 150
+                LIMIT 600
                 """,
             )
             csi_1m_df = query_df(
                 db_path,
-                """
+                f"""
                 SELECT *
                 FROM gold.csi_activity_1m
+                {scope_filter}
                 ORDER BY window_start DESC, location, device_id
-                LIMIT 150
+                LIMIT 600
                 """,
             )
 
@@ -1200,19 +1386,29 @@ def main() -> None:
                         "ACTIVE_DIRECT_LOS": 3,
                         "CONFIRMED_MULTIMODAL": 4,
                     }
-                    hm_df = room_df.copy()
+                    hm_df = room_df.copy().sort_values("window_start", ascending=True)
                     hm_df["status_num"] = hm_df["room_status"].map(status_code).fillna(0)
-                    piv = hm_df.pivot_table(index="location", columns="window_start", values="status_num", aggfunc="max")
+                    hm_df["minute_lbl"] = pd.to_datetime(hm_df["window_start"]).dt.strftime("%m-%d %H:%M")
+                    ordered_mins = hm_df["minute_lbl"].drop_duplicates().tolist()
+                    piv = hm_df.pivot_table(
+                        index="location", columns="minute_lbl", values="status_num", aggfunc="max"
+                    ).reindex(columns=ordered_mins)
                     fig_hm = px.imshow(
                         piv,
                         aspect="auto",
                         color_continuous_scale=[[0.0, "#1e293b"], [0.25, "#06b6d4"], [0.5, "#f59e0b"], [0.75, "#ef4444"], [1.0, "#10b981"]],
                         zmin=0,
                         zmax=4,
-                        title="Room Activity Heatmap (0=Quiet, 1=Stationary, 2=Motion, 3=Direct-LOS, 4=Multimodal)",
+                        title="Room Activity Heatmap (Observed Minutes Only)",
+                        labels={"x": "Observed Minute", "y": "Room", "color": "State"},
                     )
+                    fig_hm.update_xaxes(type="category", nticks=8)
                     fig_hm.update_layout(height=280, margin=dict(l=10, r=10, t=40, b=10))
                     st.plotly_chart(fig_hm, use_container_width=True)
+                    st.caption(
+                        "Scale: 0 = Quiet · 1 = Stationary · 2 = Motion · 3 = Direct-LOS · 4 = Confirmed Multimodal "
+                        "(offline overnight gaps omitted; under `peer_local`, Bathroom ↔ Bedroom hallway CSI logs under `bedroom`)."
+                    )
                 st.dataframe(room_df, use_container_width=True, hide_index=True)
 
             with col_c2:
@@ -1607,6 +1803,257 @@ def main() -> None:
                     ).reset_index()
                     st.markdown("**Per-Scenario Correctness (%) — Single Modalities vs. Fused Rule Baseline**")
                     st.dataframe(piv, use_container_width=True, hide_index=True)
+
+    # -------------------------------------------------------------------------
+    # TAB 8: Phase 7 Local Multimodal ML & Camera-Free Ablation
+    # -------------------------------------------------------------------------
+    with tab8:
+        st.subheader("Phase 7 — Local Multimodal ML vs. Phase 6 Rules & Camera-Free Ablation")
+        st.caption(
+            "Strictly leak-free Leave-One-Session-Out (LOSO) evaluation on 1 s / 3 s / 5 s causal windows "
+            "from DuckDB Silver tables. All preprocessing fits strictly inside each training fold; "
+            "`camera_free` excludes every `cam_*` column."
+        )
+
+        if st.button("Re-run Phase 7 LOSO Benchmark & Refresh Gold Tables"):
+            with st.spinner("Running leak-free Leave-One-Session-Out ML benchmark..."):
+                try:
+                    from ml.features import load_labeled_feature_dataset
+                    from ml.train_eval import run_loso_benchmark, write_results_to_duckdb
+
+                    feat_df = load_labeled_feature_dataset(db_path, topology="peer_local")
+                    res = run_loso_benchmark(feat_df)
+                    write_results_to_duckdb(res, db_path)
+                    st.success(
+                        f"Rebuilt 7 Phase 7 Gold tables across {len(feat_df)} labeled seconds "
+                        f"({feat_df['session_id'].nunique()} sessions)."
+                    )
+                except Exception as exc:
+                    st.error(f"Phase 7 benchmark failed: {exc}")
+
+        if not table_exists(db_path, "gold", "ml_eval_summary"):
+            st.info(
+                "No Phase 7 ML evaluation tables found in DuckDB yet. Run:\n\n"
+                "```\n.venv/bin/python ml/train_eval.py --write-duckdb\n```"
+            )
+        else:
+            ml_sum_df = query_df(db_path, "SELECT * FROM gold.ml_eval_summary")
+            ml_sess_df = query_df(db_path, "SELECT * FROM gold.ml_eval_by_session")
+            ml_scen_df = query_df(db_path, "SELECT * FROM gold.ml_eval_by_scenario")
+            ml_light_df = query_df(db_path, "SELECT * FROM gold.ml_eval_by_lighting")
+            ml_cm_df = query_df(db_path, "SELECT * FROM gold.ml_confusion_matrix")
+            ml_imp_df = query_df(db_path, "SELECT * FROM gold.ml_feature_importance")
+            ml_fail_df = query_df(db_path, "SELECT * FROM gold.ml_failure_cases")
+
+            room3_df = ml_sum_df[ml_sum_df["task"] == "room_3class"].copy()
+            if not room3_df.empty:
+                rule_rows = room3_df[room3_df["model_name"] == "phase6_rules"]
+                cf_rows = room3_df[room3_df["feature_set"] == "camera_free"].sort_values(
+                    ["room_macro_f1_pct", "f1_pct"], ascending=[False, False]
+                )
+                full_rows = room3_df[room3_df["feature_set"] == "full_multimodal"].sort_values(
+                    ["room_macro_f1_pct", "f1_pct"], ascending=[False, False]
+                )
+
+                rule_f1 = float(rule_rows["f1_pct"].iloc[0]) if not rule_rows.empty else 0.0
+                rule_racc = float(rule_rows["room_accuracy_pct"].iloc[0]) if not rule_rows.empty else 0.0
+                rule_fpr = float(rule_rows["false_alarm_rate_pct"].iloc[0]) if not rule_rows.empty else 0.0
+
+                best_cf = cf_rows.iloc[0] if not cf_rows.empty else None
+                best_full = full_rows.iloc[0] if not full_rows.empty else None
+
+                m1, m2, m3, m4, m5 = st.columns(5)
+                if best_cf is not None:
+                    cf_f1 = float(best_cf["f1_pct"])
+                    cf_racc = float(best_cf["room_accuracy_pct"])
+                    cf_mf1 = float(best_cf["room_macro_f1_pct"])
+                    cf_fpr = float(best_cf["false_alarm_rate_pct"])
+                    m1.metric(
+                        f"Best Camera-Free ({best_cf['model_name']})",
+                        f"{cf_racc:.1f}% RoomAcc",
+                        delta=f"{cf_racc - rule_racc:+.1f} pts vs Rules",
+                    )
+                    m2.metric("Camera-Free Occ F1", f"{cf_f1:.1f}%", delta=f"{cf_f1 - rule_f1:+.1f} pts vs Rules")
+                    m3.metric("Camera-Free Macro-F1", f"{cf_mf1:.1f}%")
+                    if best_full is not None:
+                        tax = cf_racc - float(best_full["room_accuracy_pct"])
+                        m4.metric(
+                            "Camera-Free vs Full (RoomAcc)",
+                            f"{tax:+.1f} pts",
+                            delta=f"Full {float(best_full['room_accuracy_pct']):.1f}% ({best_full['model_name']})",
+                        )
+                    m5.metric(
+                        "Empty False-Alarm Rate (FPR)",
+                        f"{cf_fpr:.1f}%",
+                        delta=f"Rules {rule_fpr:.1f}% (lower is better)",
+                        delta_color="inverse",
+                    )
+
+                st.markdown("---")
+                c_left, c_right = st.columns([1.25, 1.0])
+                with c_left:
+                    st.markdown("**Rules vs. Full Multimodal vs. Camera-Free ML (Out-of-Fold)**")
+                    plot_df = room3_df[
+                        room3_df["feature_set"].isin(["fused_rule_baseline", "camera_free", "full_multimodal"])
+                    ].copy()
+                    plot_df["label"] = plot_df["model_name"] + " (" + plot_df["feature_set"] + ")"
+                    fig_ml = go.Figure()
+                    fig_ml.add_trace(
+                        go.Bar(x=plot_df["label"], y=plot_df["f1_pct"], name="Occupancy F1 (%)", marker_color="#0ea5e9")
+                    )
+                    fig_ml.add_trace(
+                        go.Bar(
+                            x=plot_df["label"],
+                            y=plot_df["room_accuracy_pct"],
+                            name="Room Accuracy (%)",
+                            marker_color="#10b981",
+                        )
+                    )
+                    fig_ml.add_trace(
+                        go.Bar(
+                            x=plot_df["label"],
+                            y=plot_df["room_macro_f1_pct"],
+                            name="Room Macro-F1 (%)",
+                            marker_color="#8b5cf6",
+                        )
+                    )
+                    fig_ml.add_trace(
+                        go.Bar(
+                            x=plot_df["label"],
+                            y=plot_df["false_alarm_rate_pct"],
+                            name="False-Alarm Rate (%)",
+                            marker_color="#ef4444",
+                        )
+                    )
+                    fig_ml.update_layout(
+                        barmode="group",
+                        height=380,
+                        yaxis_title="Percent (%)",
+                        yaxis_range=[0, 105],
+                        margin=dict(l=20, r=20, t=25, b=80),
+                    )
+                    st.plotly_chart(fig_ml, use_container_width=True)
+
+                with c_right:
+                    st.markdown("**3×3 Out-of-Fold Confusion Matrix (Seconds)**")
+                    if not ml_cm_df.empty:
+                        cm_opts = (
+                            ml_cm_df[["model_name", "feature_set"]]
+                            .drop_duplicates()
+                            .assign(lbl=lambda d: d["model_name"] + " (" + d["feature_set"] + ")")
+                        )
+                        sel_cm_lbl = st.selectbox("Confusion Matrix Model", options=cm_opts["lbl"].tolist(), index=0)
+                        sel_row = cm_opts[cm_opts["lbl"] == sel_cm_lbl].iloc[0]
+                        sub_cm = ml_cm_df[
+                            (ml_cm_df["model_name"] == sel_row["model_name"])
+                            & (ml_cm_df["feature_set"] == sel_row["feature_set"])
+                        ]
+                        order = ["none", "livingroom", "bedroom_or_bathroom"]
+                        mat = sub_cm.pivot(index="true_room", columns="pred_room", values="seconds").reindex(
+                            index=order, columns=order, fill_value=0
+                        )
+                        fig_cm = px.imshow(
+                            mat,
+                            text_auto=True,
+                            color_continuous_scale="Blues",
+                            labels=dict(x="Predicted Room", y="True Ground-Truth Room", color="Seconds"),
+                            aspect="auto",
+                        )
+                        fig_cm.update_layout(height=320, margin=dict(l=20, r=20, t=20, b=20))
+                        st.plotly_chart(fig_cm, use_container_width=True)
+
+                st.markdown("**Full Out-of-Fold Modality Ablation Scorecard (`gold.ml_eval_summary`)**")
+                st.dataframe(ml_sum_df, use_container_width=True, hide_index=True)
+
+                st.markdown("---")
+                p_col1, p_col2 = st.columns([1.15, 1.0])
+                with p_col1:
+                    st.markdown("**Held-Out Permutation Feature Importance (`gold.ml_feature_importance`)**")
+                    if not ml_imp_df.empty:
+                        imp_opts = (
+                            ml_imp_df[["model_name", "feature_set"]]
+                            .drop_duplicates()
+                            .assign(lbl=lambda d: d["model_name"] + " (" + d["feature_set"] + ")")
+                        )
+                        default_imp_idx = 0
+                        if best_cf is not None:
+                            target_lbl = f"{best_cf['model_name']} (camera_free)"
+                            if target_lbl in imp_opts["lbl"].tolist():
+                                default_imp_idx = imp_opts["lbl"].tolist().index(target_lbl)
+                        sel_imp_lbl = st.selectbox("Feature Importance Model", options=imp_opts["lbl"].tolist(), index=default_imp_idx)
+                        sel_imp = imp_opts[imp_opts["lbl"] == sel_imp_lbl].iloc[0]
+                        top_imp = (
+                            ml_imp_df[
+                                (ml_imp_df["model_name"] == sel_imp["model_name"])
+                                & (ml_imp_df["feature_set"] == sel_imp["feature_set"])
+                            ]
+                            .sort_values("perm_f1_macro_drop", ascending=False)
+                            .head(12)
+                        )
+                        mod_colors = {
+                            "wifi_csi_peer_local": "#8b5cf6",
+                            "sensor01_livingroom": "#0ea5e9",
+                            "vision_cam01": "#10b981",
+                        }
+                        fig_imp = px.bar(
+                            top_imp.iloc[::-1],
+                            x="perm_f1_macro_drop",
+                            y="feature_name",
+                            color="modality",
+                            color_discrete_map=mod_colors,
+                            orientation="h",
+                            labels={"perm_f1_macro_drop": "Mean Held-Out Macro-F1 Drop", "feature_name": "Feature"},
+                        )
+                        fig_imp.update_layout(height=360, margin=dict(l=10, r=20, t=20, b=20))
+                        st.plotly_chart(fig_imp, use_container_width=True)
+
+                with p_col2:
+                    st.markdown("**Per-Held-Out-Session & Lighting Regime Generalization**")
+                    if not ml_sess_df.empty and best_cf is not None:
+                        focus_sess = ml_sess_df[
+                            (ml_sess_df["model_name"] == "phase6_rules")
+                            | (
+                                (ml_sess_df["model_name"] == best_cf["model_name"])
+                                & (ml_sess_df["feature_set"].isin(["camera_free", "full_multimodal"]))
+                            )
+                        ][["session_id", "model_name", "feature_set", "f1_pct", "false_alarm_rate_pct", "room_accuracy_pct", "room_macro_f1_pct"]]
+                        st.dataframe(focus_sess, use_container_width=True, hide_index=True)
+                    if not ml_light_df.empty and best_cf is not None:
+                        st.markdown("**Lighting Regime Slice (`LIT` / `DIM` / `PITCH_DARK`)**")
+                        focus_light = ml_light_df[
+                            (ml_light_df["model_name"] == "phase6_rules")
+                            | (
+                                (ml_light_df["model_name"] == best_cf["model_name"])
+                                & (ml_light_df["feature_set"].isin(["camera_free", "full_multimodal"]))
+                            )
+                        ][["lighting_regime", "labeled_seconds", "model_name", "feature_set", "f1_pct", "false_alarm_rate_pct", "room_accuracy_pct"]]
+                        st.dataframe(focus_light, use_container_width=True, hide_index=True)
+
+                st.markdown("---")
+                st.markdown("**Per-Scenario Correctness (%) — Rules vs. ML Models**")
+                if not ml_scen_df.empty:
+                    sc_piv = ml_scen_df.assign(
+                        col=lambda d: d["model_name"] + ":" + d["feature_set"]
+                    ).pivot_table(
+                        index=["scenario_code", "expected_room", "labeled_seconds"],
+                        columns="col",
+                        values="scenario_correct_pct",
+                    ).reset_index()
+                    st.dataframe(sc_piv, use_container_width=True, hide_index=True)
+
+                st.markdown("**Failure-Case Audit (`gold.ml_failure_cases` — Best Camera-Free ML)**")
+                if not ml_fail_df.empty:
+                    fail_grp = (
+                        ml_fail_df.groupby(["scenario_code", "error_type", "true_room", "pred_room"], as_index=False)
+                        .size()
+                        .rename(columns={"size": "seconds"})
+                        .sort_values("seconds", ascending=False)
+                    )
+                    st.dataframe(fail_grp, use_container_width=True, hide_index=True)
+                    with st.expander(f"Inspect all {len(ml_fail_df)} individual failure seconds"):
+                        st.dataframe(ml_fail_df, use_container_width=True, hide_index=True)
+                else:
+                    st.success("Zero failure seconds recorded for the top camera-free model.")
 
 
 if __name__ == "__main__":

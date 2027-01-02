@@ -1,4 +1,4 @@
-# TillYes Home Guardian — Phase 3 & Phase 4 Local Data Engineering, Analytics & Vision Dependencies
+# TillYes Home Guardian — Phase 3, 4 & 7 Local Data Engineering, Analytics, Vision & ML Dependencies
 duckdb>=1.2.0
 paho-mqtt>=2.1.0
 streamlit>=1.42.0
@@ -7,3 +7,4 @@ plotly>=6.0.0
 requests>=2.31.0
 pillow>=10.0.0
 ultralytics>=8.3.0
+scikit-learn>=1.6.0

@@ -47,9 +47,13 @@ SFACE_MODEL_URL = (
     "face_recognition_sface/face_recognition_sface_2021dec.onnx"
 )
 
-# OpenCV SFace official cosine threshold is 0.363; 0.38 adds a small safety margin on VGA GC0308
+# OpenCV SFace official cosine threshold is 0.363; 0.38 adds a small safety margin on VGA GC0308.
+# Faces in [DEFAULT_GUEST_MAX_COSINE, owner_threshold) or with blurry/angled face_score < 0.75
+# stay "unverified" (never falsely accusing the owner of being a guest when walking or turning).
 DEFAULT_OWNER_COSINE_THRESHOLD = 0.38
+DEFAULT_GUEST_MAX_COSINE = 0.18
 DEFAULT_YUNET_SCORE_THRESHOLD = 0.60
+DEFAULT_MIN_GUEST_FACE_SCORE = 0.75
 
 
 @dataclasses.dataclass(frozen=True)
@@ -168,18 +172,26 @@ def assign_person_identities(
     *,
     owner_enrolled: bool,
     owner_threshold: float = DEFAULT_OWNER_COSINE_THRESHOLD,
+    guest_max_cosine: float = DEFAULT_GUEST_MAX_COSINE,
+    min_guest_face_score: float = DEFAULT_MIN_GUEST_FACE_SCORE,
 ) -> list[PersonIdentityResult]:
     """Deterministically assign `"you"`, `"guest"`, or `"unverified"` across >= 3 people.
 
-    Rules:
+    3-Band Honesty Rules:
       1. If no owner profile is enrolled -> every person is `"unverified"` (`no_owner_profile`).
       2. Among people with a detected face and `owner_similarity >= owner_threshold`,
          ONLY the single highest-scoring person receives `"you"` (`face_match`).
-      3. Every other person with a detected face receives `"guest"` (`face_non_owner`).
-      4. People with NO visible face receive:
-         - `"guest"` (`other_person_while_owner_present`) if `"you"` was already
-           identified on another box in the same frame; or
-         - `"unverified"` (`no_visible_face`) otherwise.
+      3. If `"you"` IS confirmed in the same frame, every other person in the frame is
+         certainly not `"you"` -> `"guest"` (`face_non_owner` or `other_person_while_owner_present`).
+      4. If `"you"` is NOT confirmed in the frame and a face is detected:
+         - Low-quality / blurry / angled face (`face_score < min_guest_face_score`) ->
+           `"unverified"` (`low_quality_face`)
+         - Borderline similarity (`guest_max_cosine <= owner_similarity < owner_threshold`) ->
+           `"unverified"` (`ambiguous_face_match`) — prevents calling the owner a guest on
+           side-profile or lighting-shifted VGA frames.
+         - Clear face with clearly non-owner similarity (`< guest_max_cosine`) ->
+           `"guest"` (`face_non_owner`).
+      5. People with NO visible face while `"you"` is not confirmed -> `"unverified"` (`no_visible_face`).
     """
     if not observations:
         return []
@@ -217,24 +229,43 @@ def assign_person_identities(
                     owner_similarity=sim_rounded,
                 )
             )
-        elif obs.face_detected:
-            results.append(
-                PersonIdentityResult(
-                    identity="guest",
-                    identity_reason="face_non_owner",
-                    face_detected=True,
-                    owner_similarity=sim_rounded,
-                )
-            )
         elif owner_found:
             results.append(
                 PersonIdentityResult(
                     identity="guest",
-                    identity_reason="other_person_while_owner_present",
-                    face_detected=False,
-                    owner_similarity=None,
+                    identity_reason="face_non_owner" if obs.face_detected else "other_person_while_owner_present",
+                    face_detected=obs.face_detected,
+                    owner_similarity=sim_rounded if obs.face_detected else None,
                 )
             )
+        elif obs.face_detected:
+            if obs.face_score is not None and obs.face_score < min_guest_face_score:
+                results.append(
+                    PersonIdentityResult(
+                        identity="unverified",
+                        identity_reason="low_quality_face",
+                        face_detected=True,
+                        owner_similarity=sim_rounded,
+                    )
+                )
+            elif obs.owner_similarity is not None and obs.owner_similarity >= guest_max_cosine:
+                results.append(
+                    PersonIdentityResult(
+                        identity="unverified",
+                        identity_reason="ambiguous_face_match",
+                        face_detected=True,
+                        owner_similarity=sim_rounded,
+                    )
+                )
+            else:
+                results.append(
+                    PersonIdentityResult(
+                        identity="guest",
+                        identity_reason="face_non_owner",
+                        face_detected=True,
+                        owner_similarity=sim_rounded,
+                    )
+                )
         else:
             results.append(
                 PersonIdentityResult(
